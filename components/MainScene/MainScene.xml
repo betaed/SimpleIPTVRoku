@@ -5,24 +5,43 @@
 <component name="MainScene" extends="Scene" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://rokudev.roku.com/rokudev/schema/RokuSceneGraph.xsd">
 <script type="text/brightscript" uri="pkg:/components/MainScene/MainScene.brs"/>
 <children>
-    <LabelList
+    <!-- MarkupList + custom ChannelItem so every channel logo is a uniform
+         200x200 (loadWidth/loadHeight + scaleToFit) with a safe placeholder. -->
+    <MarkupList
     	id="list"
-    	translation = "[150, 150]"
+    	translation="[150, 150]"
+    	itemSize="[560, 220]"
+    	itemSpacing="[0, 8]"
+    	numRows="3"
+    	itemComponentName="ChannelItem"
+    	vertFocusAnimationStyle="fixedFocusWrap"
     	/>
-    	
+
     <Video
     id="Video"
     translation = "[800, 100]"
     width = "960"
     height= "540"/>
-    
+
+    <!-- Status/error text stays visible so the player never shows a plain
+         black screen without an explanation. -->
+    <Label
+    	id="statusLabel"
+    	translation="[150, 1010]"
+    	width="1600"
+    	height="50"
+    	font="theme:MediumSystemFont"
+    	color="0xDDDDDDFF"
+    	text="Loading channels, please wait..."
+    	visible="false"/>
+
     <get_channel_list
     	id="get_channel_list"
     	control="STOP"/>
-    	
+
     <save_feed_url
     	id="save_feed_url"
     	control="STOP"/>
-    	
+
 </children>
 </component>

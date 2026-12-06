@@ -6,6 +6,31 @@ end sub
 
 sub saveurl()
     reg = CreateObject("roRegistrySection",  "profile")
-    reg.Write("primaryfeed", m.global.feedurl)
-    reg.Flush()  
+
+    'Explicit fields win; m.global reads on a task thread are rendezvous/stale.
+    feedUrl = m.top.feedUrl
+    if feedUrl = invalid or type(feedUrl) <> "String"
+        if m.global <> invalid
+            feedUrl = m.global.feedurl
+        end if
+    end if
+    if feedUrl = invalid or type(feedUrl) <> "String" then feedUrl = ""
+    reg.Write("primaryfeed", feedUrl)
+
+    mode = m.top.feedMode
+    if mode = invalid
+        if m.global <> invalid then mode = m.global.feedmode
+    else if type(mode) <> "String"
+        if m.global <> invalid then mode = m.global.feedmode
+    else if mode.Trim() = ""
+        if m.global <> invalid then mode = m.global.feedmode
+    end if
+    if mode = invalid then mode = "main"
+    if type(mode) <> "String" then mode = "main"
+    if mode.Trim() = "" then mode = "main"
+    mode = mode.Trim()
+    if mode <> "movies" and mode <> "both" then mode = "main"
+    reg.Write("feedmode", mode)
+
+    reg.Flush()
 End sub
