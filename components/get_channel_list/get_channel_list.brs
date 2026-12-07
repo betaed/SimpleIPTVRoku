@@ -15,49 +15,10 @@ sub getContent()
 	g = m.global
 	if g = invalid then g = {}
 
-	mainUrl = m.top.mainUrl
-	if mainUrl = invalid then mainUrl = g.feedurl
-	if type(mainUrl) = "String"
-		if mainUrl.Trim() = "" then mainUrl = g.feedurl
-	end if
-	if mainUrl = invalid then
-		mainUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-	else if type(mainUrl) <> "String" then
-		mainUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-	else if mainUrl.Trim() = "" then
-		mainUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-	end if
+	mainUrl = cleanStr(m.top.mainUrl, cleanStr(g.feedurl, "http://iptv-org.github.io/iptv/countries/mx.m3u"))
+	extraUrl = cleanStr(m.top.extraUrl, cleanStr(g.extrafeedurl, "http://iptv-org.github.io/iptv/categories/movies.m3u"))
+	mode = cleanStr(m.top.mode, cleanStr(g.feedmode, "main"))
 
-	extraUrl = m.top.extraUrl
-	if extraUrl = invalid
-		extraUrl = g.extrafeedurl
-	else if type(extraUrl) = "String"
-		if extraUrl.Trim() = "" then extraUrl = g.extrafeedurl
-	end if
-	if extraUrl = invalid then
-		extraUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-	else if type(extraUrl) <> "String" then
-		extraUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-	else if extraUrl.Trim() = "" then
-		extraUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-	end if
-
-	REM "main" = only the editable feed, "movies" = only the extra feed,
-	REM "both" = load and combine both feeds.
-	mode = m.top.mode
-	if mode = invalid
-		mode = g.feedmode
-	else if type(mode) = "String"
-		if mode.Trim() = "" then mode = g.feedmode
-	end if
-	if mode = invalid then
-		mode = "main"
-	else if type(mode) <> "String" then
-		mode = "main"
-	else if mode.Trim() = "" then
-		mode = "main"
-	end if
-	mode = mode.Trim()
 	if mode <> "movies" and mode <> "both" then mode = "main"
 
 	REM Alternates for the default Mexico feed. These are only used when the
@@ -101,7 +62,7 @@ sub getContent()
 		end if
 	end if
 
-	print "Feed mode: "; mode
+	print "Feed mode: "; mode; " main="; mainUrl; " extra="; extraUrl
 	m.top.status = "Feed mode: " + mode
 
 	con = CreateObject("roSGNode", "ContentNode")
@@ -185,7 +146,7 @@ function downloadFeed(urls as object) as object
 	firstError = ""
 
 	for each feedUrl in urls
-		if type(feedUrl) <> "String" then
+		if GetInterface(feedUrl, "ifString") = invalid then
 			if firstError = "" then firstError = "invalid URL"
 		else
 			url = feedUrl.Trim()
@@ -347,4 +308,14 @@ function getSection(con as object, name as string, sections as object) as object
 	group.title = name
 	sections[name] = group
 	return group
+end function
+
+function cleanStr(v as dynamic, fallback as string) as string
+    if v <> invalid
+        if GetInterface(v, "ifString") <> invalid
+            s = v.Trim()
+            if s <> "" then return s 
+        end if
+    end if
+    return fallback
 end function

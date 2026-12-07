@@ -13,25 +13,24 @@
   <script type="text/brightscript" uri="pkg:/components/ChannelItem/ChannelItem.brs" />
 
   <children>
-    <Rectangle id="bg" width="560" height="220" color="0x00000000" />
+    <Rectangle id="bg" width="560" height="100" color="0x00000000" />
 
-    <!-- Uniform 200x200 logo. loadWidth/loadHeight + scaleToFit letterbox and
-         limitSize downsample; placeholder shown while loading and on failure.
-         NOTE: load* fields must be set in XML before uri is assigned. -->
+    <!-- Uniform 100x100 logo. loadWidth/loadHeight + scaleToFit letterbox.
+         Placeholder shown while loading and when the logo fails. -->
     <Poster id="logo"
-      width="200" height="200"
-      translation="[8, 10]"
-      loadWidth="200" loadHeight="200"
+      width="100" height="100"
+      translation="[8, 0]"
+      loadWidth="100" loadHeight="100"
       loadDisplayMode="scaleToFit"
       loadingBitmapUri="pkg:/images/Image-not-found.png"
       failedBitmapUri="pkg:/images/Image-not-found.png" />
 
     <Label id="name"
-      width="332" height="200"
-      translation="[224, 0]"
+      width="432" height="100"
+      translation="[120, 0]"
       vertAlign="center"
       wrap="true"
-      font="theme:MediumSystemFont"
-      color="0xDDDDDDFF" />
+      font="font:MediumSystemFont"
+      color="0xFFFFFFFF" />
   </children>
 </component>

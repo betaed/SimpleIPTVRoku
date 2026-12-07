@@ -208,39 +208,17 @@ sub loadChannels()
     m.get_channel_list.mode = currentFeedMode()
     m.get_channel_list.mainUrl = currentFeedUrl()
     m.get_channel_list.extraUrl = currentExtraFeedUrl()
-    print "Loading feed: mode="; m.get_channel_list.mode; " main="; m.get_channel_list.mainUrl
+    print "Loading feed: mode="; m.get_channel_list.mode; " main="; m.get_channel_list.mainUrl; " extra="; m.get_channel_list.extraUrl
     m.get_channel_list.control = "RUN"
 end sub
 
 function currentFeedMode() as string
-    if m.global = invalid then return "main"
     mode = m.global.feedmode
     if mode = invalid then return "main"
-    if type(mode) <> "String" then return "main"
+    if GetInterface(mode, "ifString") = invalid then return "main"
     mode = mode.Trim()
-    if mode = "" then return "main"
     if mode <> "movies" and mode <> "both" then return "main"
     return mode
-end function
-
-function currentFeedUrl() as string
-    defaultUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-    if m.global = invalid then return defaultUrl
-    url = m.global.feedurl
-    if url = invalid then return defaultUrl
-    if type(url) <> "String" then return defaultUrl
-    if url.Trim() = "" then return defaultUrl
-    return url
-end function
-
-function currentExtraFeedUrl() as string
-    defaultUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-    if m.global = invalid then return defaultUrl
-    url = m.global.extrafeedurl
-    if url = invalid then return defaultUrl
-    if type(url) <> "String" then return defaultUrl
-    if url.Trim() = "" then return defaultUrl
-    return url
 end function
 
 sub setStatus(text as string)
@@ -398,10 +376,10 @@ end sub
 sub showdialog()
     print ">>>  ENTERING KEYBOARD <<<"
 
-    currentUrl = m.global.feedurl
+    currentUrl = cleanStr(m.global.feedurl, "http://iptv-org.github.io/iptv/countries/mx.m3u")
     if currentUrl = invalid then
         currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-    else if type(currentUrl) <> "String" then
+    else if GetInterface(currentUrl, "ifString") = invalid then
         currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
     else if currentUrl.Trim() = "" then
         currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
@@ -459,6 +437,7 @@ sub onKeyPress()
     else if selected = 1 ' Movies Only: load just the extra movies feed
         print "Option selected: Movies Only"
         m.global.feedmode = "movies"
+        print "DEBUG after set: "; m.global.feedmode
         m.save_feed_url.feedUrl = currentFeedUrl()
         m.save_feed_url.feedMode = currentFeedMode()
         m.save_feed_url.control = "RUN"
@@ -475,3 +454,31 @@ sub onKeyPress()
         loadChannels()
     end if
 end sub
+
+function cleanStr(v as dynamic, fallback as string) as string
+    if v <> invalid
+        if GetInterface(v, "ifString") <> invalid
+            s = v.Trim()
+            if s <> "" then return s 
+        end if
+    end if
+    return fallback
+end function
+
+function currentFeedUrl() as string
+    defaultUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
+    url = m.global.feedurl
+    if url = invalid then return defaultUrl
+    if GetInterface(url, "ifString") = invalid then return defaultUrl
+    if url.Trim() = "" then return defaultUrl
+    return url
+end function
+
+function currentExtraFeedUrl() as string
+    defaultUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
+    url = m.global.extrafeedurl
+    if url = invalid then return defaultUrl
+    if GetInterface(url, "ifString") = invalid then return defaultUrl
+    if url.Trim() = "" then return defaultUrl
+    return url
+end function

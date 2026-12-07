@@ -4,7 +4,9 @@ sub init()
     m.name = m.top.FindNode("name")
     m.prevContent = invalid
     m.LOGO_FALLBACK = "pkg:/images/Image-not-found.png"
-    m.LOGO_SIZE = 200
+    m.LOGO_SIZE = 100
+    m.NORMAL_COLOR = "0xFFFFFFFF"
+    m.OFFLINE_COLOR = "0xBABABAFF"
 
     onSizeChanged()
     onContentChanged()
@@ -19,14 +21,15 @@ sub onSizeChanged()
     w = m.top.width
     h = m.top.height
     if w <= 0 then w = 560
-    if h <= 0 then h = 220
+    if h <= 0 then h = 100
 
     m.bg.width = w
     m.bg.height = h
 
-    'Uniform 200x200 logo (or smaller if the row itself is tiny)
+    'Uniform 100x100 logo. Use the full row height so a 100 px row shows a
+    '100 px logo with no leftover vertical space.
     size = m.LOGO_SIZE
-    if size > h - 16 then size = h - 16
+    if size > h then size = h
     if size > w - 16 then size = w - 16
     if size < 24 then size = 24
 
@@ -35,9 +38,10 @@ sub onSizeChanged()
     m.logo.translation = [8, (h - size) / 2]
 
     if m.name <> invalid
-        m.name.width = w - size - 32
+        'Keep the channel name beside the logo and as wide as possible.
+        m.name.width = w - size - 28
         m.name.height = h
-        m.name.translation = [8 + size + 16, 0]
+        m.name.translation = [8 + size + 12, 0]
     end if
 end sub
 
@@ -56,6 +60,7 @@ sub onContentChanged()
 
     if content = invalid
         m.name.text = ""
+        m.name.color = m.NORMAL_COLOR
         if m.logo <> invalid then m.logo.uri = m.LOGO_FALLBACK
         return
     end if
@@ -69,6 +74,7 @@ sub onTitleChanged()
     content = m.top.itemContent
     if content = invalid then return
     m.name.text = content.title
+    applyNameColor()
 end sub
 
 sub updateContent()
@@ -76,6 +82,7 @@ sub updateContent()
     if content = invalid then return
 
     m.name.text = content.title
+    applyNameColor()
 
     'Uniform logo; fall back to the bundled placeholder.
     logo = invalid
@@ -87,6 +94,32 @@ sub updateContent()
     if logo = invalid or logo = "" then logo = m.LOGO_FALLBACK
     m.logo.uri = logo
 end sub
+
+' **********************************************
+
+sub applyNameColor()
+    if m.name = invalid then return
+
+    if isOfflineContent(m.top.itemContent)
+        m.name.color = m.OFFLINE_COLOR
+    else
+        m.name.color = m.NORMAL_COLOR
+    end if
+end sub
+
+function isOfflineContent(content as object) as boolean
+    if content = invalid then return false
+
+    if content.hasField("offline")
+        if content.offline = true then return true
+    end if
+
+    'Fallback: markOffline also appends [OFFLINE] to the title.
+    title = content.title
+    if title <> invalid and Instr(1, title, "[OFFLINE]") > 0 then return true
+
+    return false
+end function
 
 ' **********************************************
 
@@ -105,9 +138,11 @@ sub updateFocus()
 
     if focused
         m.bg.color = "0x1F6FEBFF"
-        m.name.color = "0xFFFFFFFF"
     else
         m.bg.color = "0x00000000"
-        m.name.color = "0xDDDDDDFF"
     end if
+
+    'White for available channels, gray for channels marked offline.
+    'Focus must not override the offline color.
+    applyNameColor()
 end sub

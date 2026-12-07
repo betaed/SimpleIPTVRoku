@@ -6,13 +6,13 @@
 <script type="text/brightscript" uri="pkg:/components/MainScene/MainScene.brs"/>
 <children>
     <!-- MarkupList + custom ChannelItem so every channel logo is a uniform
-         200x200 (loadWidth/loadHeight + scaleToFit) with a safe placeholder. -->
+         100x100 (loadWidth/loadHeight + scaleToFit) with a safe placeholder. -->
     <MarkupList
     	id="list"
     	translation="[150, 150]"
-    	itemSize="[560, 220]"
-    	itemSpacing="[0, 8]"
-    	numRows="3"
+    	itemSize="[560, 100]"
+    	itemSpacing="[0, 2]"
+    	numRows="5"
     	itemComponentName="ChannelItem"
     	vertFocusAnimationStyle="fixedFocusWrap"
     	/>
@@ -30,7 +30,7 @@
     	translation="[150, 1010]"
     	width="1600"
     	height="50"
-    	font="theme:MediumSystemFont"
+    	font="font:MediumSystemFont"
     	color="0xDDDDDDFF"
     	text="Loading channels, please wait..."
     	visible="false"/>
