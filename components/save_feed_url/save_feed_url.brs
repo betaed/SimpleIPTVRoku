@@ -17,6 +17,15 @@ sub saveurl()
     if feedUrl = invalid or type(feedUrl) <> "String" then feedUrl = ""
     reg.Write("primaryfeed", feedUrl)
 
+    extraUrl = m.top.feedExtraUrl
+    if extraUrl = invalid or type(extraUrl) <> "String"
+        if m.global <> invalid
+            extraUrl = m.global.extrafeedurl
+        end if
+    end if
+    if extraUrl = invalid or type(extraUrl) <> "String" then extraUrl = ""
+    reg.Write("extrafeed", extraUrl)
+
     mode = m.top.feedMode
     if mode = invalid
         if m.global <> invalid then mode = m.global.feedmode

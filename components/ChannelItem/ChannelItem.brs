@@ -6,7 +6,7 @@ sub init()
     m.LOGO_FALLBACK = "pkg:/images/Image-not-found.png"
     m.LOGO_SIZE = 100
     m.NORMAL_COLOR = "0xFFFFFFFF"
-    m.OFFLINE_COLOR = "0xBABABAFF"
+    m.OFFLINE_COLOR = "0x9E9D9DFF"
 
     onSizeChanged()
     onContentChanged()
@@ -53,6 +53,9 @@ sub onContentChanged()
     'Stop observing the previous channel (the item component is recycled)
     if m.prevContent <> invalid
         m.prevContent.unobserveFieldScoped("title")
+        if m.prevContent.hasField("favorite") then
+            m.prevContent.unobserveFieldScoped("favorite")
+        end if
     end if
 
     content = m.top.itemContent
@@ -66,14 +69,18 @@ sub onContentChanged()
     end if
 
     'Re-render automatically when markOffline/clearOffline changes the title
+    'or when the favorite flag is toggled.
     content.observeFieldScoped("title", "onTitleChanged")
+    if content.hasField("favorite") then
+        content.observeFieldScoped("favorite", "onTitleChanged")
+    end if
     updateContent()
 end sub
 
 sub onTitleChanged()
     content = m.top.itemContent
     if content = invalid then return
-    m.name.text = content.title
+    m.name.text = displayTitle(content)
     applyNameColor()
 end sub
 
@@ -81,7 +88,7 @@ sub updateContent()
     content = m.top.itemContent
     if content = invalid then return
 
-    m.name.text = content.title
+    m.name.text = displayTitle(content)
     applyNameColor()
 
     'Uniform logo; fall back to the bundled placeholder.
@@ -94,6 +101,18 @@ sub updateContent()
     if logo = invalid or logo = "" then logo = m.LOGO_FALLBACK
     m.logo.uri = logo
 end sub
+
+' **********************************************
+
+function displayTitle(content as object) as string
+    if content = invalid then return ""
+    title = content.title
+    if title = invalid then title = ""
+    if content.hasField("favorite") then
+        if content.favorite = true then return "★ " + title
+    end if
+    return title
+end function
 
 ' **********************************************
 

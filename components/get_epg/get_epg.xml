@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<component name="get_epg" extends="Task">
+	<interface>
+		<field id="channelId" type="string"/>
+		<field id="channelName" type="string"/>
+		<field id="epgUrl" type="string"/>
+		<field id="requestGeneration" type="integer"/>
+		<field id="resultGeneration" type="integer"/>
+		<field id="nowTitle" type="string"/>
+		<field id="nowStart" type="string"/>
+		<field id="nowEnd" type="string"/>
+		<field id="nextTitle" type="string"/>
+		<field id="nextStart" type="string"/>
+		<field id="nextEnd" type="string"/>
+		<field id="status" type="string"/>
+		<field id="error" type="string"/>
+	</interface>
+<script type="text/brightscript" uri="pkg:/components/get_epg/get_epg.brs"/>
+</component>

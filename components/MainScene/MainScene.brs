@@ -1,136 +1,346 @@
 sub init()
     m.top.backgroundURI = "pkg:/images/background-controls.jpg"
+    m.defaultBackground = m.top.backgroundURI
 
-    m.save_feed_url = m.top.FindNode("save_feed_url")  'Save url to registry
+    m.save_feed_url = m.top.FindNode("save_feed_url")
+    m.get_channel_list = m.top.FindNode("get_channel_list")
+    m.get_channel_list.ObserveField("content", "SetContent")
+    m.get_channel_list.ObserveField("error", "onFeedError")
+    m.get_channel_list.ObserveField("status", "onTaskStatus")
 
-    m.get_channel_list = m.top.FindNode("get_channel_list") 'get url from registry and parse the feed
-    m.get_channel_list.ObserveField("content", "SetContent") 'Is thre content parsed? If so, goto SetContent sub and dsipay list
-    m.get_channel_list.ObserveField("error", "onFeedError") 'Show an error dialog if download/parse fails
-    m.get_channel_list.ObserveField("status", "onTaskStatus") 'Show download progress on screen
+    m.get_epg = m.top.FindNode("get_epg")
+    if m.get_epg <> invalid then
+        m.get_epg.ObserveField("resultGeneration", "onEpgResult")
+    end if
 
     m.list = m.top.FindNode("list")
-    m.list.ObserveField("itemSelected", "setChannel") 
+    m.list.ObserveField("itemSelected", "setChannel")
 
     m.video = m.top.FindNode("Video")
     m.video.ObserveField("state", "checkState")
+    'The built-in player UI draws a full-screen buffering/trick-play bar on
+    'some firmware. The app draws its own spinner and never enables it.
+    m.video.enableUI = false
+
+    'The 2D UI is authored at 1920x1080. When Roku runs the app at its native
+    'HD design resolution, the UI group is scaled down so the layout looks the
+    'same. The Video node is a Group, so its window uses the same scene/design
+    'coordinates and is scaled by uiScale.
+    m.designWidth = 1920
+    m.designHeight = 1080
+    m.uiScale = 1
+    m.uiRoot = m.top.FindNode("uiRoot")
 
     m.statusLabel = m.top.FindNode("statusLabel")
+    m.videoMask = m.top.FindNode("videoMask")
+    m.listFrame = m.top.FindNode("listFrame")
+    m.epgBox = m.top.FindNode("epgBox")
+    m.epgNowLabel = m.top.FindNode("epgNowLabel")
+    m.epgNowMeta = m.top.FindNode("epgNowMeta")
+    m.epgNextLabel = m.top.FindNode("epgNextLabel")
+    m.fullscreenEpgOverlay = m.top.FindNode("fullscreenEpgOverlay")
+    m.fullscreenEpgTitle = m.top.FindNode("fullscreenEpgTitle")
+    m.fullscreenEpgMeta = m.top.FindNode("fullscreenEpgMeta")
 
-    'Watchdog: detect channels that stay buffering forever (offline streams)
+    m.bufferOverlay = m.top.FindNode("bufferOverlay")
+    m.bufferBox = m.top.FindNode("bufferBox")
+    m.bufferSpinner = m.top.FindNode("bufferSpinner")
+    m.bufferLabel = m.top.FindNode("bufferLabel")
+
+    m.loadingOverlay = m.top.FindNode("loadingOverlay")
+    m.loadingSpinner = m.top.FindNode("loadingSpinner")
+    m.loadingLabel = m.top.FindNode("loadingLabel")
+
+    m.feedPresets = getFeedPresets()
+    m.pendingFeedPicker = false
+    m.presetOverlay = m.top.FindNode("presetOverlay")
+    m.presetList = m.top.FindNode("presetList")
+    if m.presetList <> invalid then
+        m.presetList.ObserveField("itemSelected", "onFeedPickerSelected")
+    end if
+    m.pickerActions = []
+
+    'Timers are created once and reused. Creating a new Timer per playback
+    'leaked nodes in long sessions.
     m.playTimeout = CreateObject("roSGNode", "Timer")
     m.playTimeout.duration = 30
     m.playTimeout.repeat = false
     m.playTimeout.ObserveField("fire", "onPlayTimeout")
     m.top.AppendChild(m.playTimeout)
 
-    'Watchdog: avoid an endless black screen while the playlist downloads
+    'A second watchdog catches streams that play and then stall. It is only
+    'started on the first buffering event of a stall episode, not restarted on
+    'every buffering event.
+    m.stallTimeout = CreateObject("roSGNode", "Timer")
+    m.stallTimeout.duration = 30
+    m.stallTimeout.repeat = false
+    m.stallTimeout.ObserveField("fire", "onStallTimeout")
+    m.top.AppendChild(m.stallTimeout)
+
     m.loadTimeout = CreateObject("roSGNode", "Timer")
     m.loadTimeout.duration = 60
     m.loadTimeout.repeat = false
     m.loadTimeout.ObserveField("fire", "onLoadTimeout")
     m.top.AppendChild(m.loadTimeout)
 
+    m.focusTimer = CreateObject("roSGNode", "Timer")
+    m.focusTimer.duration = 0.2
+    m.focusTimer.repeat = false
+    m.focusTimer.ObserveField("fire", "onStartupFocus")
+    m.top.AppendChild(m.focusTimer)
+    m.focusTimer.control = "start"
+
+    m.statusTimer = CreateObject("roSGNode", "Timer")
+    m.statusTimer.duration = 3
+    m.statusTimer.repeat = false
+    m.statusTimer.ObserveField("fire", "onStatusTimeout")
+    m.top.AppendChild(m.statusTimer)
+
+    m.epgOverlayTimer = CreateObject("roSGNode", "Timer")
+    m.epgOverlayTimer.duration = 30
+    m.epgOverlayTimer.repeat = false
+    m.epgOverlayTimer.ObserveField("fire", "onEpgOverlayTimeout")
+    m.top.AppendChild(m.epgOverlayTimer)
+
+    m.epgRefreshTimer = CreateObject("roSGNode", "Timer")
+    m.epgRefreshTimer.duration = 1800
+    m.epgRefreshTimer.repeat = false
+    m.epgRefreshTimer.ObserveField("fire", "onEpgRefreshTimeout")
+    m.top.AppendChild(m.epgRefreshTimer)
+
+    'Some streams cause Roku to resize/move the video surface after start.
+    'Reassert the expected window periodically while content is active.
+    m.windowGuard = CreateObject("roSGNode", "Timer")
+    m.windowGuard.duration = 1
+    m.windowGuard.repeat = true
+    m.windowGuard.ObserveField("fire", "onWindowGuard")
+    m.top.AppendChild(m.windowGuard)
+
     m.currentContent = invalid
+    m.currentPlayUrl = ""
+    m.playGeneration = 0
+    m.loadGeneration = 0
+    m.stalled = false
+    m.epgGeneration = 0
+    m.currentEpgChannelId = ""
+    m.currentEpg = invalid
+    m.epgLastFetchAt = 0
+    m.playlistEpgUrl = ""
     m.errorDialog = invalid
     m.feedDialog = invalid
     m.keyboardDialog = invalid
+    m.searchDialog = invalid
     m.loading = false
+    m.isFullScreen = false
+    m.loadedCount = 0
+    m.currentChannelTitle = ""
+    m.currentSectionTitle = ""
 
-    'Make sure there is always visible text on screen, even if a dialog is
-    'dismissed with Back before a feed is selected (prevents a black screen).
-    setStatus("Select an option to load channels.")
+    m.fullContent = invalid
+    m.searchQuery = ""
+    m.favoritesOnly = false
+    m.libraryView = ""
+    m.favoriteUrls = loadUrlList("favorites")
+    m.favoriteSet = urlSet(m.favoriteUrls)
+    m.historyUrls = loadUrlList("history")
 
-    showdialog()  'Force a keyboard dialog.  
-End sub
+    setStatus("Select a playlist to load channels.")
+    applyDesignScale()
+    applyVideoWindow()
+    showFeedPicker()
+end sub
 
 ' **************************************************************
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     result = false
-    
-    if(press)'
-    
-    
-        if(key = "right")
-            m.list.SetFocus(false)
-            m.top.SetFocus(true)
-            m.video.translation = [0, 0]
-            m.video.width = 0
-            m.video.height = 0
-            result = true
-        else if(key = "left")
-            m.list.SetFocus(true)
-            m.video.translation = [800, 100]
-            m.video.width = 960
-            m.video.height = 540
-            result = true
-        else if(key = "back")
-            m.list.SetFocus(true)
-            m.video.translation = [800, 100]
-            m.video.width = 960
-            m.video.height = 540
-            result = true
-        else if(key = "options")
-            showdialog()
+
+    if not press then return false
+
+    'While the playlist picker is open it owns the remote. Back/Options
+    'closes it; other keys stay in its list instead of moving the video.
+    if m.presetOverlay <> invalid and m.presetOverlay.visible then
+        if key = "back" or key = "left" or key = "options" then
+            hideFeedPicker()
             result = true
         end if
+        return result
     end if
-    
-    return result 
+
+    'Dialogs handle their own keys.
+    if m.keyboardDialog <> invalid or m.searchDialog <> invalid or m.errorDialog <> invalid or m.feedDialog <> invalid then
+        return false
+    end if
+
+    'Do not let the user pick a stale channel while a new playlist loads.
+    'Back cancels the load and keeps the previously loaded list.
+    if m.loading then
+        if key = "back" then
+            m.get_channel_list.control = "STOP"
+            m.loadGeneration = m.loadGeneration + 1
+            m.loadTimeout.control = "stop"
+            hideLoadingOverlay()
+            setStatus("Load canceled.")
+            restoreListFocus()
+        end if
+        return true
+    end if
+
+    if key = "right" then
+        m.list.SetFocus(false)
+        m.top.SetFocus(true)
+        m.isFullScreen = true
+        reassertVideoWindow()
+        updateStatusForMode()
+        result = true
+    else if key = "left" then
+        hideFullscreenEpg()
+        m.isFullScreen = false
+        reassertVideoWindow()
+        m.list.SetFocus(true)
+        updateStatusForMode()
+        result = true
+    else if key = "OK" then
+        if m.isFullScreen then
+            toggleFullscreenEpg()
+            result = true
+        end if
+    else if key = "back" then
+        if m.isFullScreen then
+            if m.fullscreenEpgOverlay <> invalid and m.fullscreenEpgOverlay.visible then
+                hideFullscreenEpg()
+            else
+                m.isFullScreen = false
+                reassertVideoWindow()
+                m.list.SetFocus(true)
+                updateStatusForMode()
+            end if
+            result = true
+        else if m.libraryView <> "" then
+            clearChannelFilter()
+            result = true
+        else
+            'At the root screen Roku expects Back to close the app. Returning
+            'false lets the system handle it.
+            result = false
+        end if
+    else if key = "options" then
+        showFeedPicker()
+        result = true
+    end if
+
+    return result
 end function
 
+' **************************************************************
 
 sub checkState()
+    if m.currentContent = invalid then return
+
+    currentUrl = cleanStr(m.currentContent.url, "")
+    if currentUrl = "" then return
+    if m.video.content = invalid then return
+
+    'Ignore late events from the previous channel.
+    videoUrl = cleanStr(m.video.content.url, "")
+    if videoUrl <> "" and videoUrl <> currentUrl then return
+
     state = m.video.state
-    if(state = "playing")
+
+    if state = "playing" then
         m.playTimeout.control = "stop"
+        m.stallTimeout.control = "stop"
+        m.stalled = false
         clearOffline(m.currentContent)
-        'If the stream recovered after a timeout, dismiss the error dialog
-        if m.errorDialog <> invalid
+        hideBuffering()
+        reassertVideoWindow()
+
+        'If the stream recovered after a timeout, dismiss the error dialog.
+        if m.errorDialog <> invalid then
+            m.errorDialog.UnobserveField("wasClosed")
             m.errorDialog.close = true
             m.errorDialog = invalid
+            restoreListFocus()
         end if
-    else if(state = "error")
+    else if state = "error" then
         m.playTimeout.control = "stop"
+        m.stallTimeout.control = "stop"
+        m.stalled = false
+        hideBuffering()
         markOffline(m.currentContent)
         errMsg = m.video.errorMsg
-        if errMsg = invalid then errMsg = "Unknown playback error"
-        showVideoError("Error " + str(m.video.errorCode) + ": " + errMsg + ". This channel has been marked as offline.")
-    else if(state = "buffering")
-        'A stream that stalls after starting should also hit the watchdog.
-        m.playTimeout.control = "stop"
-        m.playTimeout.control = "start"
+        if errMsg = invalid or errMsg = "" then errMsg = "Unknown playback error"
+        errCode = ""
+        if m.video.errorCode <> invalid then errCode = str(m.video.errorCode).Trim()
+        showVideoError("Error " + errCode + ": " + errMsg + ". This channel has been marked as offline.")
+        restoreDefaultBackground()
+    else if state = "buffering" then
+        showBuffering(m.currentChannelTitle)
+        'Start the stall watchdog once per stall episode. Repeated buffering
+        'events do not keep pushing the deadline forward.
+        if not m.stalled then
+            m.stalled = true
+            m.stallTimeout.control = "stop"
+            m.stallTimeout.control = "start"
+        end if
+        applyVideoWindow()
+    else if state = "finished" then
+        hideBuffering()
+        m.stallTimeout.control = "stop"
+        m.stalled = false
+        restoreDefaultBackground()
     end if
 end sub
 
 sub onPlayTimeout()
-    'If the stream never reached "playing", assume it is offline/stuck
-    if m.video.state <> "playing" and m.video.state <> "finished"
+    if m.currentContent = invalid then return
+    if m.video.content = invalid then return
+    if cleanStr(m.video.content.url, "") <> cleanStr(m.currentContent.url, "") then return
+
+    'If the stream never reached "playing", assume it is offline/stuck.
+    if m.video.state <> "playing" and m.video.state <> "finished" then
+        m.stalled = false
+        m.video.control = "stop"
+        hideBuffering()
         markOffline(m.currentContent)
         showVideoError("The channel did not respond. It has been marked as offline. Try again or choose another channel.")
+    end if
+end sub
+
+sub onStallTimeout()
+    if m.currentContent = invalid then return
+    if m.video.content = invalid then return
+    if cleanStr(m.video.content.url, "") <> cleanStr(m.currentContent.url, "") then return
+
+    if m.video.state = "buffering" then
+        m.stalled = false
+        m.video.control = "stop"
+        hideBuffering()
+        markOffline(m.currentContent)
+        showVideoError("The channel stopped responding. It has been marked as offline. Try again or choose another channel.")
     end if
 end sub
 
 sub markOffline(content as object)
     if content = invalid then return
 
-    if not content.hasField("baseTitle")
-        content.addField("baseTitle", "string", false)
-    end if
-    if not content.hasField("offline")
-        content.addField("offline", "boolean", false)
-    end if
+    ensureNodeField(content, "baseTitle", "string")
+    ensureNodeField(content, "offline", "boolean")
 
     if content.offline then return
 
     baseTitle = content.baseTitle
-    if baseTitle = invalid or baseTitle = ""
+    if baseTitle = invalid or baseTitle = "" then
         baseTitle = content.title
         content.baseTitle = baseTitle
     end if
 
     content.offline = true
     content.title = baseTitle + " [OFFLINE]"
+
+    'Keep the unfiltered playlist in sync so the mark survives closing a
+    'search/favorites/history view (those views hold cloned items).
+    syncOfflineFlag(content, true)
 end sub
 
 sub clearOffline(content as object)
@@ -139,19 +349,41 @@ sub clearOffline(content as object)
     if not content.offline then return
 
     content.offline = false
-    if content.hasField("baseTitle")
+    if content.hasField("baseTitle") then
         baseTitle = content.baseTitle
-        if baseTitle <> invalid and baseTitle <> ""
+        if baseTitle <> invalid and baseTitle <> "" then
             content.title = baseTitle
         end if
+    end if
+
+    syncOfflineFlag(content, false)
+end sub
+
+sub syncOfflineFlag(content as object, offline as boolean)
+    if m.fullContent = invalid then return
+
+    url = cleanStr(content.url, "")
+    if url = "" then return
+
+    original = findContentByUrl(m.fullContent, url)
+    if original = invalid then return
+    if original.isSameNode(content) then return
+
+    if offline then
+        markOffline(original)
+    else
+        clearOffline(original)
     end if
 end sub
 
 sub showVideoError(message as string)
     m.playTimeout.control = "stop"
-    if m.errorDialog <> invalid
-        m.errorDialog.close = true
-        m.errorDialog = invalid
+    m.stallTimeout.control = "stop"
+
+    'Never stack dialogs: update the one already visible instead.
+    if m.errorDialog <> invalid then
+        m.errorDialog.message = message
+        return
     end if
 
     dialog = CreateObject("roSGNode", "Dialog")
@@ -159,8 +391,355 @@ sub showVideoError(message as string)
     dialog.message = message
     dialog.buttons = ["Retry", "Back to List"]
     dialog.ObserveField("buttonSelected", "onVideoErrorButton")
+    'Without this, closing the dialog with Back leaves no focused node and
+    'the channel list stops responding to the remote.
+    dialog.ObserveField("wasClosed", "onVideoDialogClosed")
     m.errorDialog = dialog
     m.top.dialog = dialog
+end sub
+
+sub onVideoDialogClosed()
+    m.errorDialog = invalid
+    restoreListFocus()
+end sub
+
+sub restoreListFocus()
+    'Do not steal focus from a dialog or overlay that is still on screen.
+    if m.keyboardDialog <> invalid or m.searchDialog <> invalid or m.errorDialog <> invalid or m.feedDialog <> invalid then return
+    if m.loading then
+        m.top.SetFocus(true)
+        return
+    end if
+
+    if m.presetOverlay <> invalid and m.presetOverlay.visible and m.presetList <> invalid then
+        m.presetList.SetFocus(true)
+        return
+    end if
+
+    if m.isFullScreen then
+        m.top.SetFocus(true)
+        return
+    end if
+
+    if m.list <> invalid and m.list.content <> invalid then
+        m.list.SetFocus(true)
+    else
+        m.top.SetFocus(true)
+    end if
+end sub
+
+' **************************************************************
+
+sub applyDesignScale()
+    designWidth = 0
+    designHeight = 0
+
+    if m.top.hasField("currentDesignResolution") then
+        design = m.top.currentDesignResolution
+        if design <> invalid then
+            w = design.width
+            h = design.height
+            if w <> invalid and h <> invalid and w > 0 and h > 0 then
+                designWidth = w
+                designHeight = h
+            end if
+        end if
+    end if
+
+    if designWidth <= 0 or designHeight <= 0 then
+        'Older firmware may not expose currentDesignResolution yet.
+        di = CreateObject("roDeviceInfo")
+        ui = di.GetUIResolution()
+        if ui <> invalid then
+            w = ui.width
+            h = ui.height
+            if w <> invalid and h <> invalid and w > 0 and h > 0 then
+                designWidth = w
+                designHeight = h
+            end if
+        end if
+    end if
+
+    if designWidth <= 0 or designHeight <= 0 then
+        designWidth = 1920
+        designHeight = 1080
+    end if
+
+    m.designWidth = designWidth
+    m.designHeight = designHeight
+    m.uiScale = m.designWidth / 1920.0
+    if m.uiScale = invalid or m.uiScale <= 0 then m.uiScale = 1
+
+    if m.uiRoot <> invalid then
+        m.uiRoot.scale = [m.uiScale, m.uiScale]
+    end if
+
+    applyVideoWindow()
+end sub
+
+sub applyVideoWindow()
+    if m.video = invalid then return
+
+    'The Video node is a Group. Its window is expressed in scene/design
+    'coordinates, so the UI design scale is the correct conversion.
+    scale = m.uiScale
+    if scale = invalid or scale <= 0 then scale = 1
+    dispW = 1920 * scale
+    dispH = 1080 * scale
+
+    if m.isFullScreen then
+        expectedX = 0
+        expectedY = 0
+        expectedW = dispW
+        expectedH = dispH
+    else
+        expectedX = 800 * scale
+        expectedY = 100 * scale
+        expectedW = 960 * scale
+        expectedH = 540 * scale
+    end if
+
+    'Only write when values actually change. Rewriting width/height on a
+    'playing Video node can rebuild the video surface and make the picture
+    'look zoomed/cropped even when the reported size is correct.
+    needsUpdate = false
+    if m.video.width < expectedW - 1 or m.video.width > expectedW + 1 then needsUpdate = true
+    if m.video.height < expectedH - 1 or m.video.height > expectedH + 1 then needsUpdate = true
+    if m.video.translation[0] < expectedX - 1 or m.video.translation[0] > expectedX + 1 then needsUpdate = true
+    if m.video.translation[1] < expectedY - 1 or m.video.translation[1] > expectedY + 1 then needsUpdate = true
+    if needsUpdate then
+        m.video.translation = [expectedX, expectedY]
+        m.video.width = expectedW
+        m.video.height = expectedH
+    end if
+
+    'Keep streams that try to draw the video plane full screen inside the
+    'window. clippingRect is not available on every firmware/player.
+    if m.video.hasField("clippingRect") then
+        m.video.clippingRect = [0, 0, expectedW, expectedH]
+    end if
+
+    'The list and the opaque frame only belong to list mode. Hiding both in
+    'full screen also removes any chance of the video and the list mixing.
+    wantListVisible = not m.isFullScreen
+    if m.videoMask <> invalid and m.videoMask.visible <> wantListVisible then
+        m.videoMask.visible = wantListVisible
+    end if
+    if m.listFrame <> invalid and m.listFrame.visible <> wantListVisible then
+        m.listFrame.visible = wantListVisible
+    end if
+    if m.epgBox <> invalid then
+        'Preview EPG box is only meaningful in list/preview mode.
+        showEpg = wantListVisible and shouldShowPreviewEpg()
+        if m.epgBox.visible <> showEpg then m.epgBox.visible = showEpg
+    end if
+    if not wantListVisible then
+        'Entering fullscreen keeps overlay state only if user toggles it.
+    else
+        hideFullscreenEpg()
+    end if
+    if m.list <> invalid and m.list.visible <> wantListVisible then
+        m.list.visible = wantListVisible
+    end if
+
+    positionBufferOverlay()
+end sub
+
+sub positionBufferOverlay()
+    if m.bufferBox = invalid then return
+    if m.isFullScreen then
+        m.bufferBox.translation = [780, 475]
+    else
+        m.bufferBox.translation = [1100, 305]
+    end if
+end sub
+
+sub showBuffering(title as String)
+    if m.bufferOverlay = invalid then return
+    if m.bufferLabel <> invalid then
+        if title <> invalid and title <> "" then
+            m.bufferLabel.text = "Loading " + title + "..."
+        else
+            m.bufferLabel.text = "Loading channel..."
+        end if
+    end if
+    positionBufferOverlay()
+    m.bufferOverlay.visible = true
+    if m.bufferSpinner <> invalid then m.bufferSpinner.control = "start"
+end sub
+
+sub hideBuffering()
+    if m.bufferOverlay = invalid then return
+    m.bufferOverlay.visible = false
+    if m.bufferSpinner <> invalid then m.bufferSpinner.control = "stop"
+end sub
+
+sub showLoadingOverlay(text as string)
+    m.loading = true
+    if m.loadingLabel <> invalid then m.loadingLabel.text = cleanStr(text, "Loading channels...")
+    if m.loadingOverlay <> invalid then m.loadingOverlay.visible = true
+    if m.loadingSpinner <> invalid then m.loadingSpinner.control = "start"
+
+    'Move focus off the list; onKeyEvent also blocks navigation while loading.
+    m.top.SetFocus(true)
+end sub
+
+sub hideLoadingOverlay()
+    m.loading = false
+    if m.loadingOverlay <> invalid then m.loadingOverlay.visible = false
+    if m.loadingSpinner <> invalid then m.loadingSpinner.control = "stop"
+end sub
+
+sub reassertVideoWindow()
+    applyVideoWindow()
+end sub
+
+sub restoreDefaultBackground()
+    if m.defaultBackground <> invalid and m.defaultBackground <> "" then
+        m.top.backgroundURI = m.defaultBackground
+    end if
+end sub
+
+' **************************************************************
+
+sub onKeyboardDialogClosed()
+    m.keyboardDialog = invalid
+
+    'Opening the named-playlist picker must wait until the dialog has really
+    'closed; otherwise the dialog gives the focus back to the list and the
+    'picker never receives the remote.
+    if m.pendingFeedPicker then
+        m.pendingFeedPicker = false
+        showFeedPicker()
+    else
+        restoreListFocus()
+    end if
+end sub
+
+sub showFeedPicker()
+    if m.presetOverlay = invalid or m.presetList = invalid then
+        restoreListFocus()
+        return
+    end if
+
+    m.feedPresets = getFeedPresets()
+    root = CreateObject("roSGNode", "ContentNode")
+    m.pickerActions = []
+
+    for i = 0 to m.feedPresets.Count() - 1
+        preset = m.feedPresets[i]
+        item = root.CreateChild("ContentNode")
+        item.title = cleanStr(preset.name, "playlist")
+        m.pickerActions.Push({ action: "preset", index: i })
+    end for
+
+    addPickerItem(root, "Enter playlist URL...", "url")
+
+    if m.fullContent <> invalid then
+        addPickerItem(root, "Search channels...", "search")
+    end if
+    if m.fullContent <> invalid and m.favoriteUrls <> invalid and m.favoriteUrls.Count() > 0 then
+        addPickerItem(root, "Show favorites", "favorites")
+    end if
+    if m.currentContent <> invalid then
+        currentUrl = cleanStr(m.currentContent.url, "")
+        if m.favoriteSet.DoesExist(currentUrl) then
+            addPickerItem(root, "Remove from favorites", "togglefavorite")
+        else
+            addPickerItem(root, "Add to favorites", "togglefavorite")
+        end if
+    end if
+    if m.fullContent <> invalid and m.historyUrls <> invalid and m.historyUrls.Count() > 0 then
+        addPickerItem(root, "Show history", "history")
+    end if
+
+    'Highlight the playlist that is currently loaded.
+    currentUrl = currentFeedUrl()
+    if currentFeedMode() = "movies" then currentUrl = currentExtraFeedUrl()
+    selected = 0
+    for i = 0 to m.feedPresets.Count() - 1
+        if cleanStr(m.feedPresets[i].url, "") = currentUrl then selected = i
+    end for
+
+    m.presetList.content = root
+    m.presetOverlay.visible = true
+    m.presetList.jumpToItem = selected
+    m.presetList.SetFocus(true)
+end sub
+
+sub addPickerItem(root as object, title as string, action as string)
+    item = root.CreateChild("ContentNode")
+    item.title = title
+    m.pickerActions.Push({ action: action })
+end sub
+
+sub onStartupFocus()
+    applyDesignScale()
+
+    if m.presetOverlay <> invalid and m.presetOverlay.visible and m.presetList <> invalid then
+        if m.keyboardDialog = invalid and m.searchDialog = invalid and m.errorDialog = invalid and m.feedDialog = invalid and not m.loading then
+            m.presetList.SetFocus(true)
+        end if
+    end if
+end sub
+
+sub hideFeedPicker()
+    if m.presetOverlay <> invalid then m.presetOverlay.visible = false
+    restoreListFocus()
+end sub
+
+sub onFeedPickerSelected()
+    if m.presetList = invalid then return
+
+    index = m.presetList.itemSelected
+    if index < 0 or index >= m.pickerActions.Count() then return
+
+    action = m.pickerActions[index]
+    hideFeedPicker()
+
+    if action.action = "preset" then
+        applyFeedPreset(action.index)
+    else if action.action = "url" then
+        showdialog()
+    else if action.action = "search" then
+        showSearchDialog()
+    else if action.action = "favorites" then
+        applyChannelFilter("", true)
+    else if action.action = "history" then
+        showHistory()
+    else if action.action = "togglefavorite" then
+        toggleCurrentFavorite()
+    end if
+end sub
+
+sub applyFeedPreset(index as integer)
+    if m.feedPresets = invalid then m.feedPresets = getFeedPresets()
+    if index < 0 or index >= m.feedPresets.Count() then return
+
+    preset = m.feedPresets[index]
+    name = cleanStr(preset.name, "playlist")
+    url = cleanStr(preset.url, "")
+    if not isValidFeedUrl(url) then
+        setStatus("Invalid playlist URL.")
+        showFeedError("The playlist URL is not valid. Use an http:// or https:// address.")
+        return
+    end if
+
+    mode = normalizeFeedMode(preset.mode)
+    if mode = "movies" then
+        m.global.extrafeedurl = url
+        m.global.feedmode = "movies"
+    else if mode = "both" then
+        m.global.feedurl = url
+        m.global.feedmode = "both"
+    else
+        m.global.feedurl = url
+        m.global.feedmode = "main"
+    end if
+
+    saveCurrentFeeds()
+    setStatus("Loading " + name + "...")
+    loadChannels()
 end sub
 
 sub onVideoErrorButton()
@@ -169,56 +748,107 @@ sub onVideoErrorButton()
     if dialog = invalid then return
 
     selected = dialog.buttonSelected
+    dialog.UnobserveField("wasClosed")
     dialog.close = true
     m.errorDialog = invalid
 
-    if selected = 0 ' Retry the same channel
-        if m.currentContent <> invalid
+    if selected = 0 then
+        'Retry the same channel.
+        if m.currentContent <> invalid then
             playContent(m.currentContent, true)
         end if
-    else ' Back to the channel list
-        'Stop the stuck/stalled stream so it does not keep buffering in the background
+    else
+        'Back to the channel list. Stop the stuck stream so it does not keep
+        'buffering in the background.
         m.video.control = "stop"
-        m.list.SetFocus(true)
+        hideBuffering()
+        m.playTimeout.control = "stop"
+        m.stallTimeout.control = "stop"
+        m.stalled = false
+        m.isFullScreen = false
+        applyVideoWindow()
+        restoreDefaultBackground()
     end if
+
+    restoreListFocus()
 end sub
 
-sub SetContent()    
+' **************************************************************
+
+sub SetContent()
     content = m.get_channel_list.content
     if content = invalid then return
 
-    print "SetContent: children="; content.GetChildCount()
+    'Ignore a late result from a playlist that has already been superseded.
+    'The generation travels with the content node, so it cannot be overwritten
+    'by a newer task run between the field update and this callback.
+    if not content.hasField("loadGeneration") then return
+    if content.loadGeneration <> m.loadGeneration then return
 
-    m.loading = false
     m.loadTimeout.control = "stop"
+    hideLoadingOverlay()
+    hideBuffering()
+    m.playTimeout.control = "stop"
+    m.stallTimeout.control = "stop"
+    m.stalled = false
+
+    'The load may have timed out and shown the feed dialog while the task was
+    'still finishing. Do not leave that stale dialog over a loaded playlist.
+    if m.feedDialog <> invalid then
+        dialog = m.feedDialog
+        m.feedDialog = invalid
+        dialog.UnobserveField("wasClosed")
+        dialog.close = true
+    end if
+
+    m.fullContent = content
+    applyFavoriteFlags(content, m.favoriteSet)
+
     m.list.content = content
     m.list.jumpToItem = 0
+
+    m.isFullScreen = false
+    m.searchQuery = ""
+    m.favoritesOnly = false
+    m.libraryView = ""
+
+    m.currentContent = invalid
+    m.currentChannelTitle = ""
+    m.currentSectionTitle = ""
+    m.playlistEpgUrl = cleanStr(m.get_channel_list.epgUrl, "")
+    clearEpgDisplay()
+
+    if m.video.state <> "stopped" then m.video.control = "stop"
+    restoreDefaultBackground()
+
+    reassertVideoWindow()
     m.list.SetFocus(true)
+
     showLoadedStatus(content)
 end sub
 
 sub loadChannels()
-    m.loading = true
+    m.loadGeneration = m.loadGeneration + 1
+    m.get_channel_list.generation = m.loadGeneration
+
     m.loadTimeout.control = "stop"
     m.loadTimeout.control = "start"
+
     setStatus("Loading channels, please wait...")
+    showLoadingOverlay("Loading channels...")
 
     'Pass feed selection explicitly: Task-thread reads of m.global are
     'rendezvous/stale-prone, which made "Movies Only" still load the main feed.
     m.get_channel_list.mode = currentFeedMode()
     m.get_channel_list.mainUrl = currentFeedUrl()
     m.get_channel_list.extraUrl = currentExtraFeedUrl()
-    print "Loading feed: mode="; m.get_channel_list.mode; " main="; m.get_channel_list.mainUrl; " extra="; m.get_channel_list.extraUrl
+    'Restart cleanly if a previous run is still active.
+    m.get_channel_list.control = "STOP"
     m.get_channel_list.control = "RUN"
 end sub
 
 function currentFeedMode() as string
-    mode = m.global.feedmode
-    if mode = invalid then return "main"
-    if GetInterface(mode, "ifString") = invalid then return "main"
-    mode = mode.Trim()
-    if mode <> "movies" and mode <> "both" then return "main"
-    return mode
+    return normalizeFeedMode(m.global.feedmode)
 end function
 
 sub setStatus(text as string)
@@ -228,53 +858,334 @@ sub setStatus(text as string)
 end sub
 
 sub onTaskStatus()
-    setStatus(m.get_channel_list.status)
+    if m.loading then setStatus(m.get_channel_list.status)
 end sub
 
 sub showLoadedStatus(root as object)
-    total = 0
-    count = root.GetChildCount()
-    if count > 0
-        REM Grouped content has sections that contain channels as children.
-        'ContentNode.contentType cannot be read back as a string, so use the
-        'child count to tell sections from flat channel nodes.
-        first = root.GetChild(0)
-        if first.GetChildCount() > 0
-            for s = 0 to count - 1
-                total = total + root.GetChild(s).GetChildCount()
-            end for
-        else
-            total = count
-        end if
+    m.loadedCount = countContent(root)
+    if m.loadedCount > 0 then
+        showListStatus()
+    else
+        setStatus("The playlist has no channels.")
     end if
-    setStatus("Loaded " + str(total).Trim() + " channels")
 end sub
 
-sub onLoadTimeout()
-    'Show an error instead of an endless black screen, even if an empty
-    'content event already cleared the loading flag.
-    if m.get_channel_list.content <> invalid then
-        m.loading = false
+sub showListStatus()
+    if m.loadedCount > 0 then
+        setStatus("Loaded " + str(m.loadedCount).Trim() + " channels")
+    end if
+end sub
+
+sub showFilteredStatus()
+    count = countContent(m.list.content)
+    setStatus("Showing " + str(count).Trim() + " channels")
+end sub
+
+sub updateStatusForMode()
+    if m.isFullScreen then
+        setStatus(channelStatusText())
+        if m.statusTimer <> invalid then
+            m.statusTimer.control = "stop"
+            m.statusTimer.control = "start"
+        end if
+    else
+        if m.statusTimer <> invalid then m.statusTimer.control = "stop"
+        if m.libraryView <> "" then
+            showFilteredStatus()
+        else
+            showListStatus()
+        end if
+    end if
+end sub
+
+sub onStatusTimeout()
+    if m.isFullScreen and m.statusLabel <> invalid then m.statusLabel.visible = false
+end sub
+
+' **************************************************************
+' EPG (selected channel only, temporary)
+' **************************************************************
+
+sub requestEpgForContent(content as object)
+    clearEpgDisplay()
+
+    if content = invalid then return
+
+    channelId = ""
+    if content.hasField("tvgId") then channelId = cleanStr(content.tvgId, "")
+    channelName = cleanStr(content.title, "")
+
+    'Only fetch when we have some identifier or a playlist EPG URL.
+    epgUrl = cleanStr(m.playlistEpgUrl, "")
+    if channelId = "" and channelName = "" then
+        showEpgUnavailable()
         return
     end if
-    m.loading = false
+
+    if m.get_epg = invalid then return
+
+    m.epgGeneration = m.epgGeneration + 1
+    m.currentEpgChannelId = channelId
+    m.currentEpg = invalid
+    m.epgLastFetchAt = CreateObject("roDateTime").AsSeconds()
+
+    if m.epgRefreshTimer <> invalid then
+        m.epgRefreshTimer.control = "stop"
+        m.epgRefreshTimer.control = "start"
+    end if
+
+    m.get_epg.control = "STOP"
+    m.get_epg.channelId = channelId
+    m.get_epg.channelName = channelName
+    m.get_epg.epgUrl = epgUrl
+    m.get_epg.requestGeneration = m.epgGeneration
+    m.get_epg.control = "RUN"
+
+    showEpgLoading(channelName)
+end sub
+
+sub onEpgResult()
+    if m.get_epg = invalid then return
+    if m.get_epg.resultGeneration <> m.epgGeneration then return
+
+    status = cleanStr(m.get_epg.status, "")
+    if status <> "ok" then
+        m.currentEpg = invalid
+        showEpgUnavailable()
+        return
+    end if
+
+    m.currentEpg = {
+        nowTitle: cleanStr(m.get_epg.nowTitle, "")
+        nowStart: cleanStr(m.get_epg.nowStart, "")
+        nowEnd: cleanStr(m.get_epg.nowEnd, "")
+        nextTitle: cleanStr(m.get_epg.nextTitle, "")
+        nextStart: cleanStr(m.get_epg.nextStart, "")
+        nextEnd: cleanStr(m.get_epg.nextEnd, "")
+    }
+    m.epgLastFetchAt = CreateObject("roDateTime").AsSeconds()
+    renderEpg()
+
+    'Refresh after 30 minutes of watching (resource-conscious, temporary).
+    if m.epgRefreshTimer <> invalid then
+        m.epgRefreshTimer.control = "stop"
+        m.epgRefreshTimer.control = "start"
+    end if
+end sub
+
+sub onEpgRefreshTimeout()
+    'Refresh EPG only for the currently selected channel.
+    if m.currentContent = invalid then return
+    if m.isFullScreen = false and m.currentContent = invalid then return
+    'Re-request for the same channel (clears previous info).
+    requestEpgForContent(m.currentContent)
+end sub
+
+sub clearEpgDisplay()
+    m.currentEpg = invalid
+    m.currentEpgChannelId = ""
+    m.epgLastFetchAt = 0
+    if m.epgRefreshTimer <> invalid then m.epgRefreshTimer.control = "stop"
+    hideFullscreenEpg()
+    if m.epgNowLabel <> invalid then m.epgNowLabel.text = ""
+    if m.epgNowMeta <> invalid then m.epgNowMeta.text = ""
+    if m.epgNextLabel <> invalid then m.epgNextLabel.text = ""
+    if m.epgBox <> invalid then m.epgBox.visible = false
+end sub
+
+sub showEpgLoading(channelName as string)
+    if m.epgNowLabel <> invalid then m.epgNowLabel.text = "EPG: loading..."
+    if m.epgNowMeta <> invalid then m.epgNowMeta.text = cleanStr(channelName, "")
+    if m.epgNextLabel <> invalid then m.epgNextLabel.text = ""
+    if m.epgBox <> invalid and not m.isFullScreen then m.epgBox.visible = true
+end sub
+
+sub showEpgUnavailable()
+    if m.epgNowLabel <> invalid then m.epgNowLabel.text = "EPG: no information available"
+    if m.epgNowMeta <> invalid then m.epgNowMeta.text = ""
+    if m.epgNextLabel <> invalid then m.epgNextLabel.text = ""
+    if m.epgBox <> invalid and not m.isFullScreen then m.epgBox.visible = true
+end sub
+
+sub renderEpg()
+    if m.currentEpg = invalid then
+        showEpgUnavailable()
+        return
+    end if
+
+    nowTitle = cleanStr(m.currentEpg.nowTitle, "")
+    nowStart = cleanStr(m.currentEpg.nowStart, "")
+    nowEnd = cleanStr(m.currentEpg.nowEnd, "")
+    nextTitle = cleanStr(m.currentEpg.nextTitle, "")
+    nextStart = cleanStr(m.currentEpg.nextStart, "")
+    nextEnd = cleanStr(m.currentEpg.nextEnd, "")
+
+    if nowTitle = "" and nextTitle = "" then
+        showEpgUnavailable()
+        return
+    end if
+
+    if m.epgNowLabel <> invalid then
+        if nowTitle <> "" then
+            m.epgNowLabel.text = "Now: " + nowTitle
+        else
+            m.epgNowLabel.text = "Now: -"
+        end if
+    end if
+
+    if m.epgNowMeta <> invalid then
+        if nowStart <> "" or nowEnd <> "" then
+            m.epgNowMeta.text = nowStart + " - " + nowEnd
+        else
+            m.epgNowMeta.text = ""
+        end if
+    end if
+
+    if m.epgNextLabel <> invalid then
+        if nextTitle <> "" then
+            meta = ""
+            if nextStart <> "" or nextEnd <> "" then meta = " (" + nextStart + " - " + nextEnd + ")"
+            m.epgNextLabel.text = "Next: " + nextTitle + meta
+        else
+            m.epgNextLabel.text = ""
+        end if
+    end if
+
+    if m.epgBox <> invalid and not m.isFullScreen then m.epgBox.visible = true
+
+    'If fullscreen overlay is visible, keep it in sync.
+    if m.fullscreenEpgOverlay <> invalid and m.fullscreenEpgOverlay.visible then
+        showFullscreenEpg()
+    end if
+end sub
+
+function shouldShowPreviewEpg() as boolean
+    if m.epgBox = invalid then return false
+    if m.epgNowLabel = invalid then return false
+    t = cleanStr(m.epgNowLabel.text, "")
+    return t <> ""
+end function
+
+sub toggleFullscreenEpg()
+    if m.fullscreenEpgOverlay = invalid then return
+    if m.fullscreenEpgOverlay.visible then
+        hideFullscreenEpg()
+    else
+        showFullscreenEpg()
+    end if
+end sub
+
+sub showFullscreenEpg()
+    if m.fullscreenEpgOverlay = invalid then return
+
+    nowTitle = ""
+    nowStart = ""
+    nowEnd = ""
+    if m.currentEpg <> invalid then
+        nowTitle = cleanStr(m.currentEpg.nowTitle, "")
+        nowStart = cleanStr(m.currentEpg.nowStart, "")
+        nowEnd = cleanStr(m.currentEpg.nowEnd, "")
+    end if
+
+    if nowTitle = "" then
+        'Fallback to preview label / channel name
+        if m.epgNowLabel <> invalid then
+            t = cleanStr(m.epgNowLabel.text, "")
+            if t <> "" and Left(LCase(t), 4) <> "epg:" then
+                nowTitle = t
+            end if
+        end if
+    end if
+    if nowTitle = "" then nowTitle = cleanStr(m.currentChannelTitle, "No EPG information")
+    if Left(LCase(nowTitle), 5) = "now: " then nowTitle = Mid(nowTitle, 6)
+
+    if m.fullscreenEpgTitle <> invalid then m.fullscreenEpgTitle.text = nowTitle
+    if m.fullscreenEpgMeta <> invalid then
+        if nowStart <> "" or nowEnd <> "" then
+            m.fullscreenEpgMeta.text = "Inicio: " + nowStart + "   Fin: " + nowEnd
+        else
+            m.fullscreenEpgMeta.text = "Horario no disponible"
+        end if
+    end if
+
+    m.fullscreenEpgOverlay.visible = true
+    if m.epgOverlayTimer <> invalid then
+        m.epgOverlayTimer.control = "stop"
+        m.epgOverlayTimer.control = "start"
+    end if
+end sub
+
+sub hideFullscreenEpg()
+    if m.epgOverlayTimer <> invalid then m.epgOverlayTimer.control = "stop"
+    if m.fullscreenEpgOverlay <> invalid then m.fullscreenEpgOverlay.visible = false
+end sub
+
+sub onEpgOverlayTimeout()
+    hideFullscreenEpg()
+end sub
+
+sub onWindowGuard()
+    if m.currentContent = invalid then return
+    if m.video = invalid then return
+    state = ""
+    if m.video.state <> invalid then state = m.video.state
+    if state = "stopped" or state = "none" or state = "" then return
+    'Some streams redraw the video plane outside the expected window after
+    'startup or after a rendition switch. Reassert the window periodically.
+    applyVideoWindow()
+end sub
+
+function channelStatusText() as string
+    title = m.currentChannelTitle
+    if title = invalid then title = ""
+    title = title.Trim()
+
+    section = m.currentSectionTitle
+    if section = invalid then section = ""
+    section = section.Trim()
+
+    if section = "" then
+        if currentFeedMode() = "movies" then
+            section = "Movies"
+        else
+            section = "Channels"
+        end if
+    end if
+
+    if title = "" then return section
+    return section + "-" + title
+end function
+
+sub onLoadTimeout()
+    if m.get_channel_list.resultGeneration <> m.loadGeneration then return
+    'The task already produced content; its observer may still be queued.
+    'Let SetContent() finish the transition instead of leaving a stale overlay.
+    if m.get_channel_list.content <> invalid then return
+    if not m.loading then return
+
+    m.loadTimeout.control = "stop"
+    hideLoadingOverlay()
     setStatus("The playlist is taking too long to load.")
     showFeedError("The playlist is taking too long to load. Check your internet connection and the feed URL, then try again.")
 end sub
 
 sub onFeedError()
+    if m.get_channel_list.resultGeneration <> m.loadGeneration then return
+
     message = m.get_channel_list.error
     if message = "" then return
 
-    m.loading = false
     m.loadTimeout.control = "stop"
+    hideLoadingOverlay()
     setStatus("Error: " + message)
     showFeedError(message)
 end sub
 
 sub showFeedError(message as string)
-    if m.top.dialog <> invalid
-        m.top.dialog.close = true
+    'Never stack dialogs: keep the one already on screen up to date.
+    if m.feedDialog <> invalid then
+        m.feedDialog.message = message
+        return
     end if
 
     dialog = CreateObject("roSGNode", "Dialog")
@@ -282,8 +1193,15 @@ sub showFeedError(message as string)
     dialog.message = message
     dialog.buttons = ["Retry", "Change URL", "Use Mexico"]
     dialog.ObserveField("buttonSelected", "onFeedErrorButton")
+    'Dialogs do not return key focus to the list when closed with Back/Home.
+    dialog.ObserveField("wasClosed", "onFeedDialogClosed")
     m.feedDialog = dialog
     m.top.dialog = dialog
+end sub
+
+sub onFeedDialogClosed()
+    m.feedDialog = invalid
+    restoreListFocus()
 end sub
 
 sub onFeedErrorButton()
@@ -292,119 +1210,142 @@ sub onFeedErrorButton()
     if dialog = invalid then return
 
     selected = dialog.buttonSelected
+    dialog.UnobserveField("wasClosed")
     dialog.close = true
     m.feedDialog = invalid
 
-    if selected = 0 ' Retry with the same URL
+    if selected = 0 then
         loadChannels()
-    else if selected = 1 ' Let the user type a new URL
+        restoreListFocus()
+    else if selected = 1 then
         showdialog()
-    else if selected = 2 ' Fall back to the Mexico playlist
-        m.global.feedurl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-        m.save_feed_url.feedUrl = currentFeedUrl()
-        m.save_feed_url.feedMode = currentFeedMode()
-        m.save_feed_url.control = "RUN"
-        loadChannels()
+    else if selected = 2 then
+        mexicoUrl = getFeedPresetUrl("Mexico", "")
+        if isValidFeedUrl(mexicoUrl) then
+            m.global.feedurl = mexicoUrl
+            m.global.feedmode = "main"
+            saveCurrentFeeds()
+            loadChannels()
+        else
+            setStatus("The default playlist URL is not configured.")
+        end if
+        restoreListFocus()
     end if
 end sub
+
+' **************************************************************
 
 sub setChannel()
-	root = m.list.content
-	if root = invalid then return
-	if root.GetChildCount() = 0 then return
+    root = m.list.content
+    if root = invalid then return
+    if root.GetChildCount() = 0 then return
 
-	index = m.list.itemSelected
-	if index < 0 then return
+    index = m.list.itemSelected
+    if index < 0 then return
 
-	'LabelList content can be a flat list or grouped in sections. In both
-	'cases itemSelected is the flat item index (section roots are skipped).
-	if root.GetChild(0).GetChildCount() > 0
-		content = getSectionItem(root, index)
-	else
-		if index >= root.GetChildCount() then return
-		content = root.GetChild(index)
-	end if
-
-	if content = invalid then return
-	if content.url = invalid or content.url = "" then return
-	print "Selected channel: "; content.title
-	playContent(content, false)
-end sub
-
-function getSectionItem(root as object, index as integer) as object
-	remaining = index
-	for s = 0 to root.GetChildCount() - 1
-		section = root.GetChild(s)
-		count = section.GetChildCount()
-		if remaining < count
-			return section.GetChild(remaining)
-		end if
-		remaining = remaining - count
-	end for
-	return invalid
-end function
-
-sub playContent(content as object, forceRetry as boolean)
-	content.streamFormat = "hls, mp4, mkv, mp3, avi, m4v, ts, mpeg-4, flv, vob, ogg, ogv, webm, mov, wmv, asf, amv, mpg, mp2, mpeg, mpe, mpv, mpeg2"
-
-	'Avoid restarting the same channel, but allow a retry if it failed/stopped
-	if not forceRetry and m.video.content <> invalid and m.video.content.url = content.url
-		if m.video.state = "playing" or m.video.state = "buffering" then return
-	end if
-
-	content.HttpSendClientCertificates = true
-	content.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
-	m.video.EnableCookies()
-	m.video.SetCertificatesFile("common:/certs/ca-bundle.crt")
-	m.video.InitClientCertificates()
-
-	'Clone so the Video node always gets a fresh content object (needed to retry)
-	m.video.content = content.clone(true)
-	m.currentContent = content
-
-	m.top.backgroundURI = "pkg:/images/rsgde_bg_hd.jpg"
-	m.video.trickplaybarvisibilityauto = false
-
-	m.video.control = "play"
-
-	'Restart the watchdog for this channel
-	m.playTimeout.control = "stop"
-	m.playTimeout.control = "start"
-end sub
-
-
-sub showdialog()
-    print ">>>  ENTERING KEYBOARD <<<"
-
-    currentUrl = cleanStr(m.global.feedurl, "http://iptv-org.github.io/iptv/countries/mx.m3u")
-    if currentUrl = invalid then
-        currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-    else if GetInterface(currentUrl, "ifString") = invalid then
-        currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-    else if currentUrl.Trim() = "" then
-        currentUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
+    if hasSectionChildren(root) then
+        content = getSectionItem(root, index)
+        m.currentSectionTitle = getSectionTitle(root, index)
+    else
+        if index >= root.GetChildCount() then return
+        content = root.GetChild(index)
+        m.currentSectionTitle = ""
     end if
 
-    keyboarddialog = createObject("roSGNode", "KeyboardDialog")
+    if content = invalid then return
+    if content.url = invalid or content.url = "" then return
+    m.currentChannelTitle = content.title
+    hideFullscreenEpg()
+    playContent(content, false)
+
+    'Load EPG only for the selected channel (no previous channel data kept).
+    requestEpgForContent(content)
+
+    'Keep the remote on the list so the user can immediately browse again.
+    if m.list <> invalid then m.list.SetFocus(true)
+end sub
+
+sub playContent(content as object, forceRetry as boolean)
+    if content = invalid then return
+
+    url = cleanStr(content.url, "")
+    if not isValidFeedUrl(url) then
+        showVideoError("This channel has an invalid URL.")
+        return
+    end if
+
+    'Avoid restarting the same channel, but allow a retry if it failed/stopped.
+    if not forceRetry and m.video.content <> invalid and m.video.content.url = url then
+        if m.video.state = "playing" or m.video.state = "buffering" then return
+    end if
+
+    'Stop the previous stream before switching. Otherwise a late error or a
+    'leftover watchdog from the previous channel can fire after the user has
+    'selected another one, showing a dialog and stealing the list focus.
+    m.playTimeout.control = "stop"
+    m.stallTimeout.control = "stop"
+    m.stalled = false
+    if m.video.state <> "stopped" then m.video.control = "stop"
+
+    'Clone so the Video node always gets a fresh content object (needed to
+    'retry). streamFormat is a single format or an empty string for
+    'autodetection; never a comma-separated list.
+    playItem = content.clone(true)
+    playItem.streamFormat = streamFormatForUrl(url)
+    playItem.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
+
+    m.video.EnableCookies()
+    m.video.SetCertificatesFile("common:/certs/ca-bundle.crt")
+
+    m.video.content = playItem
+    m.currentContent = content
+    m.currentPlayUrl = url
+    m.playGeneration = m.playGeneration + 1
+
+    m.top.backgroundURI = "pkg:/images/rsgde_bg_hd.jpg"
+    m.video.enableUI = false
+    m.video.trickplaybarvisibilityauto = false
+
+    'Set the play window before starting, not just after: this keeps Roku
+    'from entering its "full page video" mode for the first frame.
+    applyVideoWindow()
+
+    m.video.control = "play"
+    showBuffering(m.currentChannelTitle)
+    reassertVideoWindow()
+    if m.windowGuard <> invalid then m.windowGuard.control = "start"
+
+    'Absolute startup watchdog for this channel.
+    m.playTimeout.control = "stop"
+    m.playTimeout.control = "start"
+
+    recordHistory(content)
+end sub
+
+' **************************************************************
+
+sub showdialog()
+    currentUrl = currentFeedUrl()
+
+    keyboarddialog = CreateObject("roSGNode", "KeyboardDialog")
     keyboarddialog.backgroundUri = "pkg:/images/rsgde_bg_hd.jpg"
-    keyboarddialog.title = "PLAYLIST URL (OK loads the Main feed)"
+    keyboarddialog.title = "PLAYLIST URL"
 
     'OK applies the main feed, button 1 switches to the movies feed,
-    'button 2 restores the Mexico playlist.
-    keyboarddialog.buttons=["OK (Main)", "Movies Only", "Use Mexico"]
-    keyboarddialog.optionsDialog=true
+    'button 2 opens the named playlist picker.
+    keyboarddialog.buttons = ["OK (Main)", "Movies Only", "Feeds..."]
+    'Do not set optionsDialog on a KeyboardDialog: the Options key belongs to
+    'the internal Keyboard (case toggle), and the dialog is closed with Back.
 
-    'Keep our own reference. m.top.dialog becomes invalid as soon as the
-    'dialog closes, but the buttonSelected handler still needs the dialog.
     m.keyboardDialog = keyboarddialog
-    keyboarddialog.observeFieldScoped("buttonSelected","onKeyPress")  'observe button selection -> onKeyPress
+    keyboarddialog.observeFieldScoped("buttonSelected", "onKeyPress")
+    keyboarddialog.ObserveField("wasClosed", "onKeyboardDialogClosed")
 
     m.top.dialog = keyboarddialog
     keyboarddialog.text = currentUrl
-    keyboarddialog.keyboard.textEditBox.cursorPosition = len(currentUrl)
-    keyboarddialog.keyboard.textEditBox.maxTextLength = 300
+    keyboarddialog.keyboard.textEditBox.cursorPosition = Len(currentUrl)
+    keyboarddialog.keyboard.textEditBox.maxTextLength = 2048
 end sub
-
 
 sub onKeyPress()
     dialog = m.keyboardDialog
@@ -413,7 +1354,6 @@ sub onKeyPress()
     'Never fail silently: if the dialog reference is gone, still load the
     'default feed so the user does not end up on a black screen.
     if dialog = invalid then
-        print "Option selected: dialog reference was invalid; loading main feed"
         setStatus("Loading main feed...")
         loadChannels()
         return
@@ -422,63 +1362,232 @@ sub onKeyPress()
     selected = dialog.buttonSelected
     url = dialog.text
     m.keyboardDialog = invalid
+
+    if selected = 2 then
+        'Feeds...: open the named playlist picker after the dialog closes.
+        m.pendingFeedPicker = true
+        dialog.close = true
+        return
+    end if
+
+    'wasClosed stays observed: onKeyboardDialogClosed restores list focus
+    'once the dialog has really finished closing.
     dialog.close = true
 
-    if selected = 0 ' OK: load the main (editable) feed
-        print "Option selected: OK (Main)"
-        if url = invalid then url = ""
-        if url.Trim() <> "" then m.global.feedurl = url
+    if selected = 0 then
+        candidate = cleanStr(url, "")
+        if candidate <> "" then
+            if not isValidFeedUrl(candidate) then
+                setStatus("Invalid playlist URL.")
+                showFeedError("Enter a valid http:// or https:// playlist URL.")
+                restoreListFocus()
+                return
+            end if
+            m.global.feedurl = candidate
+        end if
         m.global.feedmode = "main"
-        m.save_feed_url.feedUrl = currentFeedUrl()
-        m.save_feed_url.feedMode = currentFeedMode()
-        m.save_feed_url.control = "RUN"
+        saveCurrentFeeds()
         setStatus("Loading main feed...")
         loadChannels()
-    else if selected = 1 ' Movies Only: load just the extra movies feed
-        print "Option selected: Movies Only"
+    else if selected = 1 then
+        moviesUrl = getFeedPresetUrl("Movies", "")
+        if not isValidFeedUrl(moviesUrl) then
+            setStatus("The movies playlist URL is not configured.")
+            showFeedError("The movies playlist URL is not configured.")
+            restoreListFocus()
+            return
+        end if
+        m.global.extrafeedurl = moviesUrl
         m.global.feedmode = "movies"
-        print "DEBUG after set: "; m.global.feedmode
-        m.save_feed_url.feedUrl = currentFeedUrl()
-        m.save_feed_url.feedMode = currentFeedMode()
-        m.save_feed_url.control = "RUN"
+        saveCurrentFeeds()
         setStatus("Loading movies feed...")
-        loadChannels()
-    else if selected = 2 ' Use Mexico: restore the Mexico main feed
-        print "Option selected: Use Mexico"
-        m.global.feedurl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
-        m.global.feedmode = "main"
-        m.save_feed_url.feedUrl = currentFeedUrl()
-        m.save_feed_url.feedMode = currentFeedMode()
-        m.save_feed_url.control = "RUN"
-        setStatus("Loading Mexico feed...")
         loadChannels()
     end if
 end sub
 
-function cleanStr(v as dynamic, fallback as string) as string
-    if v <> invalid
-        if GetInterface(v, "ifString") <> invalid
-            s = v.Trim()
-            if s <> "" then return s 
-        end if
-    end if
-    return fallback
-end function
+' **************************************************************
+
+sub saveCurrentFeeds()
+    m.save_feed_url.feedUrl = currentFeedUrl()
+    m.save_feed_url.feedMode = currentFeedMode()
+    m.save_feed_url.feedExtraUrl = currentExtraFeedUrl()
+    m.save_feed_url.control = "RUN"
+end sub
 
 function currentFeedUrl() as string
-    defaultUrl = "https://iptv-org.github.io/iptv/countries/mx.m3u"
+    defaultUrl = getFeedPresetUrl("Mexico", "")
     url = m.global.feedurl
     if url = invalid then return defaultUrl
     if GetInterface(url, "ifString") = invalid then return defaultUrl
     if url.Trim() = "" then return defaultUrl
+    if not isValidFeedUrl(url) then return defaultUrl
     return url
 end function
 
 function currentExtraFeedUrl() as string
-    defaultUrl = "https://iptv-org.github.io/iptv/categories/movies.m3u"
+    defaultUrl = getFeedPresetUrl("Movies", "")
     url = m.global.extrafeedurl
     if url = invalid then return defaultUrl
     if GetInterface(url, "ifString") = invalid then return defaultUrl
     if url.Trim() = "" then return defaultUrl
+    if not isValidFeedUrl(url) then return defaultUrl
     return url
 end function
+
+' **************************************************************
+
+sub showSearchDialog()
+    if m.fullContent = invalid then return
+
+    dialog = CreateObject("roSGNode", "KeyboardDialog")
+    dialog.backgroundUri = "pkg:/images/rsgde_bg_hd.jpg"
+    dialog.title = "Search channels"
+    dialog.buttons = ["Search", "Cancel"]
+    dialog.text = m.searchQuery
+    dialog.ObserveField("buttonSelected", "onSearchButton")
+    dialog.ObserveField("wasClosed", "onSearchDialogClosed")
+
+    m.searchDialog = dialog
+    m.top.dialog = dialog
+    dialog.keyboard.textEditBox.cursorPosition = Len(m.searchQuery)
+    dialog.keyboard.textEditBox.maxTextLength = 120
+end sub
+
+sub onSearchButton()
+    dialog = m.searchDialog
+    if dialog = invalid then dialog = m.top.dialog
+    if dialog = invalid then return
+
+    selected = dialog.buttonSelected
+    query = dialog.text
+    dialog.UnobserveField("wasClosed")
+    dialog.close = true
+    m.searchDialog = invalid
+
+    if selected = 0 then
+        applyChannelFilter(query, false)
+    else
+        restoreListFocus()
+    end if
+end sub
+
+sub onSearchDialogClosed()
+    m.searchDialog = invalid
+    restoreListFocus()
+end sub
+
+sub applyChannelFilter(query as string, favoritesOnly as boolean)
+    if m.fullContent = invalid then return
+
+    q = cleanStr(query, "")
+    favoriteFilter = invalid
+    if favoritesOnly then favoriteFilter = m.favoriteSet
+
+    filtered = filterContentByQuery(m.fullContent, q, favoriteFilter)
+    count = countContent(filtered)
+
+    m.searchQuery = q
+    m.favoritesOnly = favoritesOnly
+    if favoritesOnly then
+        m.libraryView = "favorites"
+    else if q <> "" then
+        m.libraryView = "search"
+    else
+        m.libraryView = ""
+    end if
+
+    m.list.content = filtered
+    m.list.jumpToItem = 0
+    m.isFullScreen = false
+    applyVideoWindow()
+    m.list.visible = true
+    m.list.SetFocus(true)
+
+    if count = 0 then
+        if favoritesOnly then
+            setStatus("No favorites yet.")
+        else
+            setStatus("No channels match your search.")
+        end if
+    else if favoritesOnly then
+        setStatus("Favorites: " + str(count).Trim() + " channels")
+    else
+        setStatus("Showing " + str(count).Trim() + " of " + str(m.loadedCount).Trim() + " channels")
+    end if
+end sub
+
+sub clearChannelFilter()
+    m.searchQuery = ""
+    m.favoritesOnly = false
+    m.libraryView = ""
+
+    if m.fullContent <> invalid then
+        m.list.content = m.fullContent
+        m.list.jumpToItem = 0
+    end if
+
+    m.isFullScreen = false
+    applyVideoWindow()
+    m.list.SetFocus(true)
+    showListStatus()
+end sub
+
+sub showHistory()
+    if m.fullContent = invalid then return
+
+    content = buildContentFromUrlList(m.fullContent, m.historyUrls, "History")
+    count = countContent(content)
+    if count = 0 then
+        setStatus("History is empty.")
+        restoreListFocus()
+        return
+    end if
+
+    m.searchQuery = ""
+    m.favoritesOnly = false
+    m.libraryView = "history"
+    m.list.content = content
+    m.list.jumpToItem = 0
+    m.isFullScreen = false
+    applyVideoWindow()
+    m.list.visible = true
+    m.list.SetFocus(true)
+    setStatus("History: " + str(count).Trim() + " channels")
+end sub
+
+sub toggleCurrentFavorite()
+    if m.currentContent = invalid then return
+
+    url = cleanStr(m.currentContent.url, "")
+    if url = "" then return
+
+    if isInUrlList(m.favoriteUrls, url) then
+        m.favoriteUrls = removeUrlFromList(m.favoriteUrls, url)
+        setStatus("Removed from favorites.")
+    else
+        m.favoriteUrls = addUrlToList(m.favoriteUrls, url, 50)
+        setStatus("Added to favorites.")
+    end if
+
+    m.favoriteSet = urlSet(m.favoriteUrls)
+    saveUrlList("favorites", m.favoriteUrls)
+
+    if m.fullContent <> invalid then applyFavoriteFlags(m.fullContent, m.favoriteSet)
+    if m.favoritesOnly then
+        applyChannelFilter("", true)
+    else if m.libraryView = "search" then
+        applyChannelFilter(m.searchQuery, false)
+    else if m.libraryView = "history" then
+        showHistory()
+    else
+        restoreListFocus()
+    end if
+end sub
+
+sub recordHistory(content as object)
+    url = cleanStr(content.url, "")
+    if url = "" then return
+
+    m.historyUrls = addUrlToList(m.historyUrls, url, 50)
+    saveUrlList("history", m.historyUrls)
+end sub

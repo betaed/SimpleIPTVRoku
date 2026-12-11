@@ -3,10 +3,81 @@
 <!--********** Copyright 2016 Roku Corp.  All Rights Reserved. **********-->
 
 <component name="MainScene" extends="Scene" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://rokudev.roku.com/rokudev/schema/RokuSceneGraph.xsd">
+<script type="text/brightscript" uri="pkg:/source/util.brs"/>
+<script type="text/brightscript" uri="pkg:/source/feeds.brs"/>
+<script type="text/brightscript" uri="pkg:/source/library.brs"/>
 <script type="text/brightscript" uri="pkg:/components/MainScene/MainScene.brs"/>
 <children>
+    <!-- The Video node is a Group. Its window is expressed in scene/design
+         coordinates, so applyVideoWindow() scales it with the current UI
+         design resolution. -->
+    <Video
+    id="Video"
+    translation = "[800, 100]"
+    width = "960"
+    height= "540"
+    enableUI="false"/>
+
+    <!-- All 2D UI is authored for a 1920x1080 design. At startup the scene
+         scales this group to the device's current design resolution (HD or
+         FHD), so the layout is identical on both. -->
+    <Group id="uiRoot">
+
+    <!-- Opaque frame around the video window. Some streams make Roku's video
+         plane ignore the Video node window for a moment; this keeps that
+         plane from drawing under the channel list. Hidden in full screen. -->
+    <Group id="videoMask" visible="true">
+        <Rectangle translation="[0, 0]" width="800" height="1080" color="0x101010FF" />
+        <Rectangle translation="[800, 0]" width="1120" height="100" color="0x101010FF" />
+        <Rectangle translation="[800, 640]" width="1120" height="440" color="0x101010FF" />
+        <Rectangle translation="[1760, 0]" width="160" height="1080" color="0x101010FF" />
+        <!-- 4px yellow outline around the video preview window. -->
+        <Rectangle translation="[796, 96]" width="968" height="4" color="0xFFF200FF" />
+        <Rectangle translation="[796, 640]" width="968" height="4" color="0xFFF200FF" />
+        <Rectangle translation="[796, 100]" width="4" height="540" color="0xFFF200FF" />
+        <Rectangle translation="[1760, 100]" width="4" height="540" color="0xFFF200FF" />
+    </Group>
+
+    <!-- EPG info for selected channel (list/preview mode). Hidden in fullscreen. -->
+    <Group id="epgBox" visible="false">
+        <Rectangle translation="[800, 660]" width="960" height="150" color="0x1A1A1ACC" />
+        <Rectangle translation="[800, 660]" width="960" height="3" color="0xFFF200FF" />
+        <Label
+            id="epgNowLabel"
+            translation="[820, 675]"
+            width="920"
+            height="38"
+            font="font:SmallBoldSystemFont"
+            color="0xFFFFFFFF"
+            text="" />
+        <Label
+            id="epgNowMeta"
+            translation="[820, 715]"
+            width="920"
+            height="34"
+            font="font:SmallSystemFont"
+            color="0xDDDDDDFF"
+            text="" />
+        <Label
+            id="epgNextLabel"
+            translation="[820, 752]"
+            width="920"
+            height="40"
+            font="font:SmallSystemFont"
+            color="0xBBBBBBFF"
+            text="" />
+    </Group>
+
     <!-- MarkupList + custom ChannelItem so every channel logo is a uniform
          100x100 (loadWidth/loadHeight + scaleToFit) with a safe placeholder. -->
+    <!-- 3px yellow border around the channel list -->
+    <Group id="listFrame" visible="true">
+        <Rectangle translation="[147, 147]" width="566" height="3" color="0xFFF200FF" />
+        <Rectangle translation="[147, 658]" width="566" height="3" color="0xFFF200FF" />
+        <Rectangle translation="[147, 150]" width="3" height="508" color="0xFFF200FF" />
+        <Rectangle translation="[710, 150]" width="3" height="508" color="0xFFF200FF" />
+    </Group>
+
     <MarkupList
     	id="list"
     	translation="[150, 150]"
@@ -17,11 +88,26 @@
     	vertFocusAnimationStyle="fixedFocusWrap"
     	/>
 
-    <Video
-    id="Video"
-    translation = "[800, 100]"
-    width = "960"
-    height= "540"/>
+    <!-- Fullscreen EPG overlay (toggled with OK). 15% height, 20px above bottom. -->
+    <Group id="fullscreenEpgOverlay" visible="false">
+        <Rectangle id="fullscreenEpgBg" translation="[0, 898]" width="1920" height="162" color="0x0048FFFF" />
+        <Label
+            id="fullscreenEpgTitle"
+            translation="[60, 925]"
+            width="1800"
+            height="50"
+            font="font:MediumBoldSystemFont"
+            color="0xF5F5F5FF"
+            text="" />
+        <Label
+            id="fullscreenEpgMeta"
+            translation="[60, 980]"
+            width="1800"
+            height="45"
+            font="font:MediumSystemFont"
+            color="0xF5F5F5FF"
+            text="" />
+    </Group>
 
     <!-- Status/error text stays visible so the player never shows a plain
          black screen without an explanation. -->
@@ -35,6 +121,84 @@
     	text="Loading channels, please wait..."
     	visible="false"/>
 
+    <!-- Buffering indicator. The Video node's built-in progress/buffering
+         bar is only drawn when the video is full screen, so list mode gets
+         its own spinner. It is 2D UI, so it stays on top of the video. -->
+    <Group id="bufferOverlay" visible="false">
+        <Group id="bufferBox" translation="[1100, 305]">
+            <Rectangle width="360" height="130" color="0x000000CC" />
+            <BusySpinner
+                id="bufferSpinner"
+                translation="[148, 16]"
+                uri="pkg:/images/spinner.png"
+                spinInterval="1"
+                clockwise="true"
+                control="stop" />
+            <Label
+                id="bufferLabel"
+                translation="[30, 88]"
+                width="300"
+                height="40"
+                font="font:MediumSystemFont"
+                color="0xFFFFFFFF"
+                horizAlign="center"
+                text="Loading channel..." />
+        </Group>
+    </Group>
+
+    <!-- Playlist loading overlay. While it is visible focus moves off the
+         list and onKeyEvent blocks input, so the user cannot select stale
+         channels from the previous playlist. -->
+    <Group id="loadingOverlay" visible="false">
+        <Rectangle width="1920" height="1080" color="0x000000CC" />
+        <Group translation="[860, 470]">
+            <BusySpinner
+                id="loadingSpinner"
+                uri="pkg:/images/spinner.png"
+                spinInterval="1"
+                clockwise="true"
+                control="stop" />
+            <Label
+                id="loadingLabel"
+                translation="[0, 82]"
+                width="200"
+                height="40"
+                font="font:MediumSystemFont"
+                color="0xFFFFFFFF"
+                horizAlign="center"
+                text="Loading channels..." />
+        </Group>
+    </Group>
+
+    <!-- Named playlist picker, opened from Options (★). -->
+    <Group id="presetOverlay" visible="false">
+        <Rectangle width="1920" height="1080" color="0x000000CC" />
+        <Rectangle translation="[560, 130]" width="800" height="780" color="0x111111FF" />
+        <Label
+            translation="[600, 170]"
+            width="720" height="60"
+            text="PLAYLISTS"
+            font="font:MediumSystemFont"
+            color="0xFFFFFFFF"
+            horizAlign="center" />
+        <Label
+            translation="[600, 225]"
+            width="720" height="40"
+            text="Select a playlist (Back to cancel)"
+            font="font:SmallSystemFont"
+            color="0xBBBBBBFF"
+            horizAlign="center" />
+        <LabelList
+            id="presetList"
+            translation="[600, 285]"
+            itemSize="[720, 64]"
+            itemSpacing="[0, 2]"
+            numRows="7"
+            vertFocusAnimationStyle="fixedFocusWrap"
+            color="0xDDDDDDFF"
+            focusedColor="0xFFFFFFFF" />
+    </Group>
+
     <get_channel_list
     	id="get_channel_list"
     	control="STOP"/>
@@ -42,6 +206,12 @@
     <save_feed_url
     	id="save_feed_url"
     	control="STOP"/>
+
+    <get_epg
+    	id="get_epg"
+    	control="STOP"/>
+
+    </Group>
 
 </children>
 </component>

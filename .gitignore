@@ -1,0 +1,8 @@
+# Editor / OS noise
+.DS_Store
+*.log
+*.tmp
+
+# Build output that is not the release package
+SimpleIPTVRoku_working.zip
+*.sha256

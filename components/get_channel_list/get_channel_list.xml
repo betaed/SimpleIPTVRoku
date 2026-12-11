@@ -9,6 +9,11 @@
 		<field id="mode" type="string"/>
 		<field id="mainUrl" type="string"/>
 		<field id="extraUrl" type="string"/>
+		<field id="generation" type="integer"/>
+		<field id="resultGeneration" type="integer"/>
+		<field id="epgUrl" type="string"/>
 	</interface>
 <script type="text/brightscript" uri="pkg:/components/get_channel_list/get_channel_list.brs"/>
+<script type="text/brightscript" uri="pkg:/source/util.brs"/>
+<script type="text/brightscript" uri="pkg:/source/feeds.brs"/>
 </component>
