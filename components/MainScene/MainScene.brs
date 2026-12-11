@@ -11,6 +11,8 @@ sub init()
     m.get_epg = m.top.FindNode("get_epg")
     if m.get_epg <> invalid then
         m.get_epg.ObserveField("resultGeneration", "onEpgResult")
+    m.get_epg.ObserveField("state", "onEpgState")
+    m.epgInFlight = false
     end if
 
     m.list = m.top.FindNode("list")
@@ -39,8 +41,19 @@ sub init()
     m.epgNowMeta = m.top.FindNode("epgNowMeta")
     m.epgNextLabel = m.top.FindNode("epgNextLabel")
     m.fullscreenEpgOverlay = m.top.FindNode("fullscreenEpgOverlay")
-    m.fullscreenEpgTitle = m.top.FindNode("fullscreenEpgTitle")
-    m.fullscreenEpgMeta = m.top.FindNode("fullscreenEpgMeta")
+    m.fullscreenEpgIcon = m.top.FindNode("fullscreenEpgIcon")
+    m.fullscreenEpgChannel = m.top.FindNode("fullscreenEpgChannel")
+    m.fullscreenEpgProgram = m.top.FindNode("fullscreenEpgProgram")
+    m.fullscreenEpgSubtitle = m.top.FindNode("fullscreenEpgSubtitle")
+    m.fullscreenEpgStartTime = m.top.FindNode("fullscreenEpgStartTime")
+    m.fullscreenEpgStartLabel = m.top.FindNode("fullscreenEpgStartLabel")
+    m.fullscreenEpgEndTime = m.top.FindNode("fullscreenEpgEndTime")
+    m.fullscreenEpgEndLabel = m.top.FindNode("fullscreenEpgEndLabel")
+    m.fullscreenEpgDate = m.top.FindNode("fullscreenEpgDate")
+    m.fullscreenEpgClock = m.top.FindNode("fullscreenEpgClock")
+    m.fullscreenEpgProgressTrack = m.top.FindNode("fullscreenEpgProgressTrack")
+    m.fullscreenEpgProgressFill = m.top.FindNode("fullscreenEpgProgressFill")
+    m.fullscreenEpgRemaining = m.top.FindNode("fullscreenEpgRemaining")
 
     m.bufferOverlay = m.top.FindNode("bufferOverlay")
     m.bufferBox = m.top.FindNode("bufferBox")
@@ -126,6 +139,8 @@ sub init()
     m.currentEpg = invalid
     m.epgLastFetchAt = 0
     m.playlistEpgUrl = ""
+    m.epgRequestedForUrl = ""
+    m.epgPendingContent = invalid
     m.errorDialog = invalid
     m.feedDialog = invalid
     m.keyboardDialog = invalid
@@ -254,6 +269,11 @@ sub checkState()
         clearOffline(m.currentContent)
         hideBuffering()
         reassertVideoWindow()
+
+        'Load EPG only after the selected channel actually starts playing.
+        if m.epgRequestedForUrl <> currentUrl then
+            requestEpgForContent(m.currentContent)
+        end if
 
         'If the stream recovered after a timeout, dismiss the error dialog.
         if m.errorDialog <> invalid then
@@ -911,6 +931,11 @@ sub requestEpgForContent(content as object)
 
     if content = invalid then return
 
+    'Mark this URL as the one we are requesting EPG for. clearEpgDisplay()
+    'resets this to "" to invalidate in-flight results on channel switch.
+    requestedUrl = cleanStr(content.url, "")
+    m.epgRequestedForUrl = requestedUrl
+
     channelId = ""
     if content.hasField("tvgId") then channelId = cleanStr(content.tvgId, "")
     channelName = cleanStr(content.title, "")
@@ -934,6 +959,17 @@ sub requestEpgForContent(content as object)
         m.epgRefreshTimer.control = "start"
     end if
 
+    taskState = LCase(cleanStr(m.get_epg.state, ""))
+    if taskState = "run" then
+        'Do not STOP a running Task from the render thread (can timeout/hang).
+        'Queue this request; onEpgState()/onEpgResult() will start it when idle.
+        m.epgPendingContent = content
+        showEpgLoading(channelName)
+        return
+    end if
+
+    m.epgPendingContent = invalid
+    'Task is idle: safe to reset before re-running.
     m.get_epg.control = "STOP"
     m.get_epg.channelId = channelId
     m.get_epg.channelName = channelName
@@ -944,9 +980,60 @@ sub requestEpgForContent(content as object)
     showEpgLoading(channelName)
 end sub
 
+sub onEpgState()
+    'When the task finishes, kick off any pending request for the latest channel.
+    if m.get_epg = invalid then return
+    if LCase(cleanStr(m.get_epg.state, "")) = "run" then return
+    if m.epgPendingContent = invalid then return
+
+    pending = m.epgPendingContent
+    m.epgPendingContent = invalid
+
+    'Only start pending if it is still the channel we want.
+    pendingUrl = cleanStr(pending.url, "")
+    if m.currentContent = invalid then return
+    if pendingUrl = "" or pendingUrl <> cleanStr(m.currentContent.url, "") then return
+
+    requestEpgForContent(pending)
+end sub
+
 sub onEpgResult()
     if m.get_epg = invalid then return
-    if m.get_epg.resultGeneration <> m.epgGeneration then return
+
+    'If the user switched channels while a request was running, start the
+    'latest pending request once the task is idle.
+    if m.get_epg.resultGeneration <> m.epgGeneration then
+        if m.epgPendingContent <> invalid and LCase(cleanStr(m.get_epg.state, "")) <> "run" then
+            pending = m.epgPendingContent
+            m.epgPendingContent = invalid
+            pendingUrl = cleanStr(pending.url, "")
+            if m.currentContent <> invalid and pendingUrl <> "" and pendingUrl = cleanStr(m.currentContent.url, "") then
+                requestEpgForContent(pending)
+            end if
+        end if
+        'If still running or no pending, onEpgState() will handle the handoff.
+        return
+    end if
+
+    'Only accept the result for the channel that is currently playing.
+    if m.currentContent = invalid then return
+    currentUrl = cleanStr(m.currentContent.url, "")
+    if currentUrl = "" then return
+    if m.epgRequestedForUrl <> currentUrl then return
+    if m.video = invalid or m.video.content = invalid then return
+    if cleanStr(m.video.content.url, "") <> currentUrl then return
+
+    'Extra guard: result must be for the currently selected channel.
+    resultChannelId = cleanStr(m.get_epg.resultChannelId, "")
+    resultChannelName = cleanStr(m.get_epg.resultChannelName, "")
+    currentChannelId = ""
+    if m.currentContent.hasField("tvgId") then currentChannelId = cleanStr(m.currentContent.tvgId, "")
+    currentChannelName = cleanStr(m.currentContent.title, "")
+    if resultChannelId <> "" or currentChannelId <> "" then
+        if LCase(resultChannelId) <> LCase(currentChannelId) then return
+    else
+        if LCase(resultChannelName) <> LCase(currentChannelName) then return
+    end if
 
     status = cleanStr(m.get_epg.status, "")
     if status <> "ok" then
@@ -959,6 +1046,8 @@ sub onEpgResult()
         nowTitle: cleanStr(m.get_epg.nowTitle, "")
         nowStart: cleanStr(m.get_epg.nowStart, "")
         nowEnd: cleanStr(m.get_epg.nowEnd, "")
+        nowStartSec: m.get_epg.nowStartSec
+        nowEndSec: m.get_epg.nowEndSec
         nextTitle: cleanStr(m.get_epg.nextTitle, "")
         nextStart: cleanStr(m.get_epg.nextStart, "")
         nextEnd: cleanStr(m.get_epg.nextEnd, "")
@@ -974,14 +1063,23 @@ sub onEpgResult()
 end sub
 
 sub onEpgRefreshTimeout()
-    'Refresh EPG only for the currently selected channel.
+    'Refresh EPG only for the currently selected (and playing) channel.
     if m.currentContent = invalid then return
-    if m.isFullScreen = false and m.currentContent = invalid then return
+    currentUrl = cleanStr(m.currentContent.url, "")
+    if currentUrl = "" then return
+    if m.video = invalid or m.video.state <> "playing" then return
+    if m.video.content = invalid then return
+    if cleanStr(m.video.content.url, "") <> currentUrl then return
     'Re-request for the same channel (clears previous info).
     requestEpgForContent(m.currentContent)
 end sub
 
 sub clearEpgDisplay()
+    'Invalidate any in-flight EPG response so a previous channel's result
+    'cannot be shown after switching channels.
+    m.epgGeneration = m.epgGeneration + 1
+    m.epgRequestedForUrl = ""
+    m.epgPendingContent = invalid
     m.currentEpg = invalid
     m.currentEpgChannelId = ""
     m.epgLastFetchAt = 0
@@ -1078,35 +1176,74 @@ end sub
 sub showFullscreenEpg()
     if m.fullscreenEpgOverlay = invalid then return
 
+    channelName = UCase(cleanStr(m.currentChannelTitle, ""))
+    iconUrl = "pkg:/images/Image-not-found.png"
+    if m.currentContent <> invalid then
+        if m.currentContent.hasField("HDListItemIconUrl") then
+            candidate = cleanStr(m.currentContent.HDListItemIconUrl, "")
+            if candidate <> "" then iconUrl = candidate
+        end if
+        if channelName = "" then channelName = UCase(cleanStr(m.currentContent.title, ""))
+    end if
+
     nowTitle = ""
     nowStart = ""
     nowEnd = ""
+    nowStartSec = 0
+    nowEndSec = 0
     if m.currentEpg <> invalid then
         nowTitle = cleanStr(m.currentEpg.nowTitle, "")
         nowStart = cleanStr(m.currentEpg.nowStart, "")
         nowEnd = cleanStr(m.currentEpg.nowEnd, "")
+        if m.currentEpg.DoesExist("nowStartSec") then nowStartSec = toIntSafe(m.currentEpg.nowStartSec)
+        if m.currentEpg.DoesExist("nowEndSec") then nowEndSec = toIntSafe(m.currentEpg.nowEndSec)
     end if
 
     if nowTitle = "" then
-        'Fallback to preview label / channel name
-        if m.epgNowLabel <> invalid then
-            t = cleanStr(m.epgNowLabel.text, "")
-            if t <> "" and Left(LCase(t), 4) <> "epg:" then
-                nowTitle = t
-            end if
+        'No program name: show "No information" and leave times blank.
+        programText = "No information"
+        subtitleText = ""
+        startText = ""
+        endText = ""
+        remainingText = ""
+        progressWidth = 0
+    else
+        programText = nowTitle
+        subtitleText = cleanStr(m.currentEpg.nextTitle, "")
+        if subtitleText <> "" then
+            subtitleText = "A continuación: " + subtitleText
         end if
-    end if
-    if nowTitle = "" then nowTitle = cleanStr(m.currentChannelTitle, "No EPG information")
-    if Left(LCase(nowTitle), 5) = "now: " then nowTitle = Mid(nowTitle, 6)
+        startText = nowStart
+        endText = nowEnd
 
-    if m.fullscreenEpgTitle <> invalid then m.fullscreenEpgTitle.text = nowTitle
-    if m.fullscreenEpgMeta <> invalid then
-        if nowStart <> "" or nowEnd <> "" then
-            m.fullscreenEpgMeta.text = "Inicio: " + nowStart + "   Fin: " + nowEnd
-        else
-            m.fullscreenEpgMeta.text = "Horario no disponible"
+        progressWidth = 0
+        remainingText = ""
+        nowSec = CreateObject("roDateTime").AsSeconds()
+        if nowStartSec > 0 and nowEndSec > nowStartSec then
+            duration = nowEndSec - nowStartSec
+            elapsed = nowSec - nowStartSec
+            if elapsed < 0 then elapsed = 0
+            if elapsed > duration then elapsed = duration
+            progressWidth = Int((300.0 * elapsed) / duration)
+            if progressWidth < 0 then progressWidth = 0
+            if progressWidth > 300 then progressWidth = 300
+
+            remaining = nowEndSec - nowSec
+            if remaining < 0 then remaining = 0
+            remainingText = formatRemaining(remaining)
         end if
     end if
+
+    if m.fullscreenEpgIcon <> invalid then m.fullscreenEpgIcon.uri = iconUrl
+    if m.fullscreenEpgChannel <> invalid then m.fullscreenEpgChannel.text = channelName
+    if m.fullscreenEpgProgram <> invalid then m.fullscreenEpgProgram.text = programText
+    if m.fullscreenEpgSubtitle <> invalid then m.fullscreenEpgSubtitle.text = subtitleText
+    if m.fullscreenEpgStartTime <> invalid then m.fullscreenEpgStartTime.text = startText
+    if m.fullscreenEpgEndTime <> invalid then m.fullscreenEpgEndTime.text = endText
+    if m.fullscreenEpgDate <> invalid then m.fullscreenEpgDate.text = currentDateText()
+    if m.fullscreenEpgClock <> invalid then m.fullscreenEpgClock.text = currentTimeText()
+    if m.fullscreenEpgProgressFill <> invalid then m.fullscreenEpgProgressFill.width = progressWidth
+    if m.fullscreenEpgRemaining <> invalid then m.fullscreenEpgRemaining.text = remainingText
 
     m.fullscreenEpgOverlay.visible = true
     if m.epgOverlayTimer <> invalid then
@@ -1114,6 +1251,70 @@ sub showFullscreenEpg()
         m.epgOverlayTimer.control = "start"
     end if
 end sub
+
+function toIntSafe(value as dynamic) as integer
+    if value = invalid then return 0
+    if GetInterface(value, "ifInt") <> invalid then return value
+    if GetInterface(value, "ifLongInt") <> invalid then return Int(value)
+    if GetInterface(value, "ifFloat") <> invalid then return Int(value)
+    if GetInterface(value, "ifDouble") <> invalid then return Int(value)
+    if GetInterface(value, "ifString") <> invalid then
+        s = value.Trim()
+        if s = "" then return 0
+        return Val(s)
+    end if
+    return 0
+end function
+
+function currentTimeText() as string
+    dt = CreateObject("roDateTime")
+    dt.ToLocalTime()
+    h = dt.GetHours()
+    m = dt.GetMinutes()
+    ampm = "AM"
+    hh = h
+    if hh >= 12 then ampm = "PM"
+    if hh = 0 then
+        hh = 12
+    else if hh > 12 then
+        hh = hh - 12
+    end if
+    return str(hh).Trim() + ":" + zeroPad2(m) + " " + ampm
+end function
+
+function zeroPad2(value as integer) as string
+    if value < 10 then return "0" + str(value).Trim()
+    return str(value).Trim()
+end function
+
+function formatRemaining(seconds as integer) as string
+    if seconds <= 0 then return "0 min restantes"
+    mins = Int(seconds / 60)
+    if mins < 1 then mins = 1
+    if mins < 60 then
+        if mins = 1 then return "1 min restante"
+        return str(mins).Trim() + " min restantes"
+    end if
+    hrs = Int(mins / 60)
+    remMins = mins mod 60
+    if hrs = 1 and remMins = 0 then return "1 h restante"
+    if remMins = 0 then return str(hrs).Trim() + " h restantes"
+    return str(hrs).Trim() + " h " + str(remMins).Trim() + " min restantes"
+end function
+
+function currentDateText() as string
+    dt = CreateObject("roDateTime")
+    dt.ToLocalTime()
+    days = ["Dom.", "Lun.", "Mar.", "Mié.", "Jue.", "Vie.", "Sáb."]
+    months = ["ene.", "feb.", "mar.", "abr.", "may.", "jun.", "jul.", "ago.", "sep.", "oct.", "nov.", "dic."]
+    dayIndex = dt.GetDayOfWeek()
+    if dayIndex < 0 or dayIndex > 6 then dayIndex = 0
+    monthIndex = dt.GetMonth() - 1
+    if monthIndex < 0 or monthIndex > 11 then monthIndex = 0
+    day = dt.GetDayOfMonth()
+    year = dt.GetYear()
+    return days[dayIndex] + " " + str(day).Trim() + " de " + months[monthIndex] + " " + str(year).Trim()
+end function
 
 sub hideFullscreenEpg()
     if m.epgOverlayTimer <> invalid then m.epgOverlayTimer.control = "stop"
@@ -1256,10 +1457,8 @@ sub setChannel()
     if content.url = invalid or content.url = "" then return
     m.currentChannelTitle = content.title
     hideFullscreenEpg()
+    clearEpgDisplay()
     playContent(content, false)
-
-    'Load EPG only for the selected channel (no previous channel data kept).
-    requestEpgForContent(content)
 
     'Keep the remote on the list so the user can immediately browse again.
     if m.list <> invalid then m.list.SetFocus(true)
@@ -1276,7 +1475,14 @@ sub playContent(content as object, forceRetry as boolean)
 
     'Avoid restarting the same channel, but allow a retry if it failed/stopped.
     if not forceRetry and m.video.content <> invalid and m.video.content.url = url then
-        if m.video.state = "playing" or m.video.state = "buffering" then return
+        if m.video.state = "playing" then
+            'Channel is already playing correctly; load EPG now if not loaded.
+            if m.epgRequestedForUrl <> url then
+                requestEpgForContent(m.currentContent)
+            end if
+            return
+        end if
+        if m.video.state = "buffering" then return
     end if
 
     'Stop the previous stream before switching. Otherwise a late error or a
@@ -1301,6 +1507,7 @@ sub playContent(content as object, forceRetry as boolean)
     m.currentContent = content
     m.currentPlayUrl = url
     m.playGeneration = m.playGeneration + 1
+    m.epgRequestedForUrl = ""
 
     m.top.backgroundURI = "pkg:/images/rsgde_bg_hd.jpg"
     m.video.enableUI = false

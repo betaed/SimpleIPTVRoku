@@ -4,15 +4,18 @@ end sub
 
 sub getEpg()
     generation = m.top.requestGeneration
-    m.top.resultGeneration = generation
     m.top.nowTitle = ""
     m.top.nowStart = ""
     m.top.nowEnd = ""
+    m.top.nowStartSec = 0
+    m.top.nowEndSec = 0
     m.top.nextTitle = ""
     m.top.nextStart = ""
     m.top.nextEnd = ""
     m.top.error = ""
     m.top.status = ""
+    m.top.resultChannelId = ""
+    m.top.resultChannelName = ""
 
     channelId = cleanStr(m.top.channelId, "")
     channelName = cleanStr(m.top.channelName, "")
@@ -20,6 +23,9 @@ sub getEpg()
 
     if channelId = "" and channelName = "" then
         m.top.status = "no-channel"
+        m.top.resultChannelId = channelId
+    m.top.resultChannelName = channelName
+    m.top.resultGeneration = generation
         return
     end if
 
@@ -48,6 +54,9 @@ sub getEpg()
     if xmlText = "" then
         m.top.status = "no-epg"
         if m.top.error = "" then m.top.error = "EPG not available"
+        m.top.resultChannelId = channelId
+    m.top.resultChannelName = channelName
+    m.top.resultGeneration = generation
         return
     end if
 
@@ -55,12 +64,17 @@ sub getEpg()
     nowInfo = findCurrentProgram(xmlText, channelId, channelName)
     if nowInfo = invalid then
         m.top.status = "no-epg"
+        m.top.resultChannelId = channelId
+    m.top.resultChannelName = channelName
+    m.top.resultGeneration = generation
         return
     end if
 
     m.top.nowTitle = cleanStr(nowInfo.nowTitle, "")
     m.top.nowStart = cleanStr(nowInfo.nowStart, "")
     m.top.nowEnd = cleanStr(nowInfo.nowEnd, "")
+    m.top.nowStartSec = toIntSafe(nowInfo.nowStartSec)
+    m.top.nowEndSec = toIntSafe(nowInfo.nowEndSec)
     m.top.nextTitle = cleanStr(nowInfo.nextTitle, "")
     m.top.nextStart = cleanStr(nowInfo.nextStart, "")
     m.top.nextEnd = cleanStr(nowInfo.nextEnd, "")
@@ -69,6 +83,9 @@ sub getEpg()
     else
         m.top.status = "no-epg"
     end if
+    m.top.resultChannelId = channelId
+    m.top.resultChannelName = channelName
+    m.top.resultGeneration = generation
 end sub
 
 function tryDownloadEpg(url as string, tried as object) as string
@@ -289,11 +306,13 @@ function findCurrentProgram(xmlText as string, channelId as string, channelName 
 
     if bestNow = invalid and bestNext = invalid then return invalid
 
-    out = { nowTitle: "", nowStart: "", nowEnd: "", nextTitle: "", nextStart: "", nextEnd: "" }
+    out = { nowTitle: "", nowStart: "", nowEnd: "", nowStartSec: 0, nowEndSec: 0, nextTitle: "", nextStart: "", nextEnd: "" }
     if bestNow <> invalid then
         out.nowTitle = bestNow.title
         out.nowStart = formatClock(bestNow.startSec)
         out.nowEnd = formatClock(bestNow.stopSec)
+        out.nowStartSec = bestNow.startSec
+        out.nowEndSec = bestNow.stopSec
         if bestNext = invalid then
             bestNext = findNextProgram(programs, matchId, nameLower, bestNow.stopSec)
         end if
@@ -429,11 +448,13 @@ function findCurrentProgramByScan(xmlText as string, matchId as string, nameLowe
 
     if bestNow = invalid and bestNext = invalid then return invalid
 
-    out = { nowTitle: "", nowStart: "", nowEnd: "", nextTitle: "", nextStart: "", nextEnd: "" }
+    out = { nowTitle: "", nowStart: "", nowEnd: "", nowStartSec: 0, nowEndSec: 0, nextTitle: "", nextStart: "", nextEnd: "" }
     if bestNow <> invalid then
         out.nowTitle = bestNow.title
         out.nowStart = formatClock(bestNow.startSec)
         out.nowEnd = formatClock(bestNow.stopSec)
+        out.nowStartSec = bestNow.startSec
+        out.nowEndSec = bestNow.stopSec
         'Find next after now ends (within same matched set).
         for each pm in matches
             if pm.Count() >= 3 then
@@ -496,6 +517,20 @@ function regexEscape(value as string) as string
     s = s.Replace("+", bs + "+")
     s = s.Replace("-", bs + "-")
     return s
+end function
+
+function toIntSafe(value as dynamic) as integer
+    if value = invalid then return 0
+    if GetInterface(value, "ifInt") <> invalid then return value
+    if GetInterface(value, "ifLongInt") <> invalid then return Int(value)
+    if GetInterface(value, "ifFloat") <> invalid then return Int(value)
+    if GetInterface(value, "ifDouble") <> invalid then return Int(value)
+    if GetInterface(value, "ifString") <> invalid then
+        sv = cleanStr(value, "")
+        if sv = "" then return 0
+        return Int(Val(sv))
+    end if
+    return 0
 end function
 
 function decodeXmlEntities(s as string) as string

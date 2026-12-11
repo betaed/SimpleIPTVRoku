@@ -7,9 +7,13 @@
 		<field id="epgUrl" type="string"/>
 		<field id="requestGeneration" type="integer"/>
 		<field id="resultGeneration" type="integer"/>
+		<field id="resultChannelId" type="string"/>
+		<field id="resultChannelName" type="string"/>
 		<field id="nowTitle" type="string"/>
 		<field id="nowStart" type="string"/>
 		<field id="nowEnd" type="string"/>
+		<field id="nowStartSec" type="integer"/>
+		<field id="nowEndSec" type="integer"/>
 		<field id="nextTitle" type="string"/>
 		<field id="nextStart" type="string"/>
 		<field id="nextEnd" type="string"/>

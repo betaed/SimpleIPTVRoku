@@ -90,22 +90,137 @@
 
     <!-- Fullscreen EPG overlay (toggled with OK). 15% height, 20px above bottom. -->
     <Group id="fullscreenEpgOverlay" visible="false">
-        <Rectangle id="fullscreenEpgBg" translation="[0, 898]" width="1920" height="162" color="0x0048FFFF" />
+        <!-- Background: horizontal gradient (dark left -> warmer/lighter right) -->
+        <Rectangle translation="[0, 898]" width="480" height="162" color="0x161210FF" />
+        <Rectangle translation="[480, 898]" width="360" height="162" color="0x0A0A0CFF" />
+        <Rectangle translation="[840, 898]" width="360" height="162" color="0x1A1612FF" />
+        <Rectangle translation="[1200, 898]" width="360" height="162" color="0x362C18FF" />
+        <Rectangle translation="[1560, 898]" width="360" height="162" color="0x5A4632FF" />
+
+        <!-- Left block: channel logo -->
+        <Poster
+            id="fullscreenEpgIcon"
+            translation="[70, 934]"
+            width="120"
+            height="90"
+            loadWidth="120"
+            loadHeight="90"
+            loadDisplayMode="scaleToFit"
+            uri="pkg:/images/Image-not-found.png" />
+
+        <!-- Channel name (small, bold, white) -->
         <Label
-            id="fullscreenEpgTitle"
-            translation="[60, 925]"
-            width="1800"
-            height="50"
+            id="fullscreenEpgChannel"
+            translation="[70, 1030]"
+            width="200"
+            height="24"
+            font="font:SmallestBoldSystemFont"
+            color="0xFBFBFBFF"
+            horizAlign="center"
+            text="" />
+
+        <!-- Separator vertical #1 -->
+        <Rectangle translation="[280, 914]" width="1" height="126" color="0xFFFFFF1FFF" />
+
+        <!-- Center column: program name + subtitle/detail -->
+        <Label
+            id="fullscreenEpgProgram"
+            translation="[310, 922]"
+            width="560"
+            height="44"
             font="font:MediumBoldSystemFont"
-            color="0xF5F5F5FF"
+            color="0xFDFDFDFF"
             text="" />
         <Label
-            id="fullscreenEpgMeta"
-            translation="[60, 980]"
-            width="1800"
-            height="45"
-            font="font:MediumSystemFont"
-            color="0xF5F5F5FF"
+            id="fullscreenEpgSubtitle"
+            translation="[310, 968]"
+            width="560"
+            height="30"
+            font="font:SmallSystemFont"
+            color="0xFDFDFDFF"
+            text="" />
+
+        <!-- Right column: start time -->
+        <Label
+            id="fullscreenEpgStartTime"
+            translation="[900, 934]"
+            width="150"
+            height="38"
+            font="font:MediumBoldSystemFont"
+            color="0xFEFEFEFF"
+            text="" />
+        <Label
+            id="fullscreenEpgStartLabel"
+            translation="[900, 972]"
+            width="150"
+            height="26"
+            font="font:SmallestSystemFont"
+            color="0xA8A8A8FF"
+            text="Inicio" />
+
+        <!-- Separator vertical #2 -->
+        <Rectangle translation="[1060, 926]" width="1" height="74" color="0xFFFFFF59FF" />
+
+        <!-- End time -->
+        <Label
+            id="fullscreenEpgEndTime"
+            translation="[1085, 934]"
+            width="150"
+            height="38"
+            font="font:MediumBoldSystemFont"
+            color="0xFEFEFEFF"
+            text="" />
+        <Label
+            id="fullscreenEpgEndLabel"
+            translation="[1085, 972]"
+            width="150"
+            height="26"
+            font="font:SmallestSystemFont"
+            color="0xA8A8A8FF"
+            text="Fin" />
+
+        <!-- Separator vertical #3 -->
+        <Rectangle translation="[1245, 926]" width="1" height="74" color="0xFFFFFF59FF" />
+
+        <!-- Date / current time column -->
+        <Group id="fullscreenEpgCalendarIcon" translation="[1275, 932]">
+            <Rectangle translation="[0, 4]" width="22" height="18" color="0xFAFAFAFF" />
+            <Rectangle translation="[2, 8]" width="18" height="12" color="0x2A241EFF" />
+            <Rectangle translation="[4, 0]" width="2" height="5" color="0xFAFAFAFF" />
+            <Rectangle translation="[16, 0]" width="2" height="5" color="0xFAFAFAFF" />
+            <Rectangle translation="[4, 11]" width="2" height="2" color="0xFAFAFAFF" />
+            <Rectangle translation="[10, 11]" width="2" height="2" color="0xFAFAFAFF" />
+            <Rectangle translation="[16, 11]" width="2" height="2" color="0xFAFAFAFF" />
+            <Rectangle translation="[4, 16]" width="2" height="2" color="0xFAFAFAFF" />
+            <Rectangle translation="[10, 16]" width="2" height="2" color="0xFAFAFAFF" />
+        </Group>
+        <Label
+            id="fullscreenEpgDate"
+            translation="[1308, 934]"
+            width="320"
+            height="28"
+            font="font:SmallSystemFont"
+            color="0xF6F6F4FF"
+            text="" />
+        <Label
+            id="fullscreenEpgClock"
+            translation="[1308, 964]"
+            width="320"
+            height="38"
+            font="font:MediumBoldSystemFont"
+            color="0xFDFDFDFF"
+            text="" />
+
+        <!-- Progress bar + remaining time -->
+        <Rectangle id="fullscreenEpgProgressTrack" translation="[900, 1020]" width="300" height="10" color="0xFFFFFF38FF" />
+        <Rectangle id="fullscreenEpgProgressFill" translation="[900, 1020]" width="0" height="10" color="0x0F79FDFF" />
+        <Label
+            id="fullscreenEpgRemaining"
+            translation="[1215, 1012]"
+            width="420"
+            height="28"
+            font="font:SmallestSystemFont"
+            color="0xD8D8D8FF"
             text="" />
     </Group>
 
