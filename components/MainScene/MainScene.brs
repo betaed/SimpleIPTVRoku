@@ -16,7 +16,7 @@ sub init()
     end if
 
     m.list = m.top.FindNode("list")
-    m.list.ObserveField("itemSelected", "setChannel")
+    m.list.ObserveField("itemFocused", "onChannelItemFocused")
 
     m.video = m.top.FindNode("Video")
     m.video.ObserveField("state", "checkState")
@@ -26,8 +26,8 @@ sub init()
 
     'The 2D UI is authored at 1920x1080. When Roku runs the app at its native
     'HD design resolution, the UI group is scaled down so the layout looks the
-    'same. The Video node is a Group, so its window uses the same scene/design
-    'coordinates and is scaled by uiScale.
+    'same. The Video node is outside uiRoot (so UI panel rectangles don't cover it)
+    'and is positioned in scene coordinates by applyVideoWindow().
     m.designWidth = 1920
     m.designHeight = 1080
     m.uiScale = 1
@@ -36,10 +36,21 @@ sub init()
     m.statusLabel = m.top.FindNode("statusLabel")
     m.videoMask = m.top.FindNode("videoMask")
     m.listFrame = m.top.FindNode("listFrame")
-    m.epgBox = m.top.FindNode("epgBox")
+    m.epgBox = m.top.FindNode("programInfoPanel")
+    if m.epgBox = invalid then m.epgBox = m.top.FindNode("epgBox")
     m.epgNowLabel = m.top.FindNode("epgNowLabel")
     m.epgNowMeta = m.top.FindNode("epgNowMeta")
     m.epgNextLabel = m.top.FindNode("epgNextLabel")
+    m.infoChannelName = m.top.FindNode("infoChannelName")
+    m.epgTimeRange = m.top.FindNode("epgTimeRange")
+    m.epgProgressFill = m.top.FindNode("epgProgressFill")
+    m.epgProgressTrack = m.top.FindNode("epgProgressTrack")
+    m.previewChannelLogo = m.top.FindNode("previewChannelLogo")
+    m.previewFrame = m.top.FindNode("previewFrame")
+    m.headerDateTime = m.top.FindNode("headerDateTime")
+    m.categoryRow = m.top.FindNode("categoryRow")
+    m.guideChrome = m.top.FindNode("guideChrome")
+    m.bottomHelp = m.top.FindNode("bottomHelp")
     m.fullscreenEpgOverlay = m.top.FindNode("fullscreenEpgOverlay")
     m.fullscreenEpgIcon = m.top.FindNode("fullscreenEpgIcon")
     m.fullscreenEpgChannel = m.top.FindNode("fullscreenEpgChannel")
@@ -73,6 +84,12 @@ sub init()
     end if
     m.pickerActions = []
 
+    m.categoryActions = []
+    m.categoryNodes = []
+    m.selectedCategoryIndex = 0
+    m.focusedCategoryIndex = 0
+    m.categoryFocusMode = false
+
     'Timers are created once and reused. Creating a new Timer per playback
     'leaked nodes in long sessions.
     m.playTimeout = CreateObject("roSGNode", "Timer")
@@ -102,6 +119,13 @@ sub init()
     m.focusTimer.ObserveField("fire", "onStartupFocus")
     m.top.AppendChild(m.focusTimer)
     m.focusTimer.control = "start"
+
+    m.clockTimer = CreateObject("roSGNode", "Timer")
+    m.clockTimer.duration = 30
+    m.clockTimer.repeat = true
+    m.clockTimer.ObserveField("fire", "onClockTick")
+    m.top.AppendChild(m.clockTimer)
+    m.clockTimer.control = "start"
 
     m.statusTimer = CreateObject("roSGNode", "Timer")
     m.statusTimer.duration = 3
@@ -159,10 +183,14 @@ sub init()
     m.favoriteSet = urlSet(m.favoriteUrls)
     m.historyUrls = loadUrlList("history")
 
-    setStatus("Select a playlist to load channels.")
+    setStatus("Selecciona una categoría para cargar canales.")
     applyDesignScale()
+    buildCategoryBar()
+    updateHeaderDateTime()
+    'Auto-load the configured/default feed.
+    loadChannels()
+    focusChannelList()
     applyVideoWindow()
-    showFeedPicker()
 end sub
 
 ' **************************************************************
@@ -172,8 +200,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
 
     if not press then return false
 
-    'While the playlist picker is open it owns the remote. Back/Options
-    'closes it; other keys stay in its list instead of moving the video.
+    'While the legacy playlist picker is open it owns the remote.
     if m.presetOverlay <> invalid and m.presetOverlay.visible then
         if key = "back" or key = "left" or key = "options" then
             hideFeedPicker()
@@ -188,60 +215,80 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
 
     'Do not let the user pick a stale channel while a new playlist loads.
-    'Back cancels the load and keeps the previously loaded list.
     if m.loading then
         if key = "back" then
             m.get_channel_list.control = "STOP"
             m.loadGeneration = m.loadGeneration + 1
             m.loadTimeout.control = "stop"
             hideLoadingOverlay()
-            setStatus("Load canceled.")
+            setStatus("Carga cancelada.")
             restoreListFocus()
         end if
         return true
     end if
 
-    if key = "right" then
-        m.list.SetFocus(false)
-        m.top.SetFocus(true)
-        m.isFullScreen = true
-        reassertVideoWindow()
-        updateStatusForMode()
-        result = true
-    else if key = "left" then
-        hideFullscreenEpg()
-        m.isFullScreen = false
-        reassertVideoWindow()
-        m.list.SetFocus(true)
-        updateStatusForMode()
-        result = true
-    else if key = "OK" then
-        if m.isFullScreen then
+    if m.isFullScreen then
+        if key = "OK" then
             toggleFullscreenEpg()
-            result = true
-        end if
-    else if key = "back" then
-        if m.isFullScreen then
+            return true
+        else if key = "back" or key = "left" then
             if m.fullscreenEpgOverlay <> invalid and m.fullscreenEpgOverlay.visible then
                 hideFullscreenEpg()
             else
                 m.isFullScreen = false
                 reassertVideoWindow()
-                m.list.SetFocus(true)
+                focusChannelList()
                 updateStatusForMode()
             end if
-            result = true
-        else if m.libraryView <> "" then
-            clearChannelFilter()
-            result = true
-        else
-            'At the root screen Roku expects Back to close the app. Returning
-            'false lets the system handle it.
-            result = false
+            return true
         end if
+        return false
+    end if
+
+    'Category focus mode: left/right moves between category options.
+    if m.categoryFocusMode then
+        if key = "down" then
+            focusChannelList()
+            return true
+        else if key = "left" then
+            moveCategoryFocus(-1)
+            return true
+        else if key = "right" then
+            moveCategoryFocus(1)
+            return true
+        else if key = "OK" then
+            onCategorySelected()
+            return true
+        else if key = "back" then
+            focusChannelList()
+            return true
+        end if
+    end if
+
+    if key = "left" or key = "right" then
+        'Switch to category bar (categories replace the old (*) picker).
+        focusCategoryBar()
+        return true
+    else if key = "up" then
+        'If at top of list, move to categories.
+        if m.list <> invalid and m.list.itemFocused = 0 then
+            focusCategoryBar()
+            return true
+        end if
+        return false
+    else if key = "OK" then
+        handleChannelOk()
+        return true
+    else if key = "back" then
+        if m.libraryView <> "" then
+            clearChannelFilter()
+            return true
+        end if
+        return false
     else if key = "options" then
+        'Keep options as a quick way to enter URL/search.
         showFeedPicker()
-        result = true
+        return true
     end if
 
     return result
@@ -441,6 +488,11 @@ sub restoreListFocus()
         return
     end if
 
+    if m.categoryFocusMode then
+        focusCategoryBar()
+        return
+    end if
+
     if m.list <> invalid and m.list.content <> invalid then
         m.list.SetFocus(true)
     else
@@ -500,23 +552,20 @@ end sub
 sub applyVideoWindow()
     if m.video = invalid then return
 
-    'The Video node is a Group. Its window is expressed in scene/design
-    'coordinates, so the UI design scale is the correct conversion.
+    'Video is a Scene child behind uiRoot. Scale manually to match UI design coords.
     scale = m.uiScale
     if scale = invalid or scale <= 0 then scale = 1
-    dispW = 1920 * scale
-    dispH = 1080 * scale
 
     if m.isFullScreen then
         expectedX = 0
         expectedY = 0
-        expectedW = dispW
-        expectedH = dispH
+        expectedW = 1920 * scale
+        expectedH = 1080 * scale
     else
-        expectedX = 800 * scale
-        expectedY = 100 * scale
-        expectedW = 960 * scale
-        expectedH = 540 * scale
+        expectedX = 1280 * scale
+        expectedY = 208 * scale
+        expectedW = 560 * scale
+        expectedH = 315 * scale
     end if
 
     'Only write when values actually change. Rewriting width/height on a
@@ -535,12 +584,9 @@ sub applyVideoWindow()
 
     'Keep streams that try to draw the video plane full screen inside the
     'window. clippingRect is not available on every firmware/player.
-    if m.video.hasField("clippingRect") then
-        m.video.clippingRect = [0, 0, expectedW, expectedH]
-    end if
+    'Avoid clippingRect: on some firmware it can scale/crop the video surface
+    'unexpectedly (especially in fullscreen). The guide layout already masks preview.
 
-    'The list and the opaque frame only belong to list mode. Hiding both in
-    'full screen also removes any chance of the video and the list mixing.
     wantListVisible = not m.isFullScreen
     if m.videoMask <> invalid and m.videoMask.visible <> wantListVisible then
         m.videoMask.visible = wantListVisible
@@ -548,8 +594,10 @@ sub applyVideoWindow()
     if m.listFrame <> invalid and m.listFrame.visible <> wantListVisible then
         m.listFrame.visible = wantListVisible
     end if
-    if m.epgBox <> invalid then
-        'Preview EPG box is only meaningful in list/preview mode.
+    'In new layout the program info panel stays visible in list mode.
+    if m.epgBox <> invalid and m.epgBox.id = "programInfoPanel" then
+        if m.epgBox.visible <> wantListVisible then m.epgBox.visible = wantListVisible
+    else if m.epgBox <> invalid then
         showEpg = wantListVisible and shouldShowPreviewEpg()
         if m.epgBox.visible <> showEpg then m.epgBox.visible = showEpg
     end if
@@ -561,6 +609,15 @@ sub applyVideoWindow()
     if m.list <> invalid and m.list.visible <> wantListVisible then
         m.list.visible = wantListVisible
     end if
+    if m.guideChrome <> invalid then
+        m.guideChrome.visible = wantListVisible
+    end if
+    'uiRoot stays visible in fullscreen (fullscreen EPG overlay lives inside it).
+    if m.uiRoot <> invalid and not m.uiRoot.visible then
+        m.uiRoot.visible = true
+    end if
+    'Hide the preview frame border in fullscreen.
+    if m.previewFrame <> invalid then m.previewFrame.visible = wantListVisible
 
     positionBufferOverlay()
 end sub
@@ -568,9 +625,26 @@ end sub
 sub positionBufferOverlay()
     if m.bufferBox = invalid then return
     if m.isFullScreen then
-        m.bufferBox.translation = [780, 475]
+        m.bufferBox.translation = [860, 480]
     else
-        m.bufferBox.translation = [1100, 305]
+        'Centered over preview (preview at 1280,208 size 560x315)
+        m.bufferBox.translation = [1460, 305]
+    end if
+    if m.bufferSpinner <> invalid then
+        if m.isFullScreen then
+            m.bufferSpinner.translation = [920, 500]
+        else
+            m.bufferSpinner.translation = [1520, 320]
+        end if
+    end if
+    if m.bufferLabel <> invalid then
+        if m.isFullScreen then
+            m.bufferLabel.translation = [660, 560]
+            m.bufferLabel.width = 600
+        else
+            m.bufferLabel.translation = [1280, 390]
+            m.bufferLabel.width = 560
+        end if
     end if
 end sub
 
@@ -854,8 +928,8 @@ sub loadChannels()
     m.loadTimeout.control = "stop"
     m.loadTimeout.control = "start"
 
-    setStatus("Loading channels, please wait...")
-    showLoadingOverlay("Loading channels...")
+    setStatus("Cargando canales, por favor espera...")
+    showLoadingOverlay("Cargando canales...")
 
     'Pass feed selection explicitly: Task-thread reads of m.global are
     'rendezvous/stale-prone, which made "Movies Only" still load the main feed.
@@ -920,6 +994,206 @@ end sub
 
 sub onStatusTimeout()
     if m.isFullScreen and m.statusLabel <> invalid then m.statusLabel.visible = false
+end sub
+
+sub onClockTick()
+    updateHeaderDateTime()
+    'Keep fullscreen overlay clock/date fresh while visible.
+    if m.fullscreenEpgOverlay <> invalid and m.fullscreenEpgOverlay.visible then
+        if m.fullscreenEpgDate <> invalid then m.fullscreenEpgDate.text = currentDateText()
+        if m.fullscreenEpgClock <> invalid then m.fullscreenEpgClock.text = currentTimeText()
+        refreshEpgProgressUI()
+    end if
+    'Refresh preview progress bar.
+    refreshPreviewEpgProgress()
+end sub
+
+sub updateHeaderDateTime()
+    if m.headerDateTime = invalid then return
+    m.headerDateTime.text = currentDateText() + "  " + currentTimeText()
+end sub
+
+sub buildCategoryBar()
+    if m.categoryRow = invalid then return
+    m.feedPresets = getFeedPresets()
+
+    children = m.categoryRow.getChildren(-1, 0)
+    if children <> invalid and children.Count() > 0 then
+        for each c in children
+            m.categoryRow.removeChild(c)
+        end for
+    end if
+
+    m.categoryActions = []
+    m.categoryNodes = []
+
+    selected = 0
+    currentUrl = currentFeedUrl()
+    if currentFeedMode() = "movies" then currentUrl = currentExtraFeedUrl()
+
+    for i = 0 to m.feedPresets.Count() - 1
+        preset = m.feedPresets[i]
+        name = cleanStr(preset.name, "Lista")
+        m.categoryActions.Push({ action: "preset", index: i })
+        if cleanStr(preset.url, "") = currentUrl then selected = i
+
+        node = CreateObject("roSGNode", "Group")
+        w = (Len(name) * 13) + 24
+        if w < 90 then w = 90
+
+        'Underline / focus indicator (hidden by default)
+        underline = CreateObject("roSGNode", "Rectangle")
+        underline.id = "underline"
+        underline.translation = [0, 44]
+        underline.width = w
+        underline.height = 4
+        underline.color = "0x00000000"
+        node.appendChild(underline)
+
+        lbl = CreateObject("roSGNode", "Label")
+        lbl.id = "label"
+        lbl.width = w
+        lbl.height = 48
+        lbl.horizAlign = "center"
+        lbl.vertAlign = "center"
+        lbl.font = "font:MediumSystemFont"
+        lbl.color = "0xD0D3DCFF"
+        lbl.text = name
+        node.appendChild(lbl)
+
+        node.addField("catWidth", "integer", false)
+        node.catWidth = w
+
+        m.categoryRow.appendChild(node)
+        m.categoryNodes.Push(node)
+    end for
+
+    m.selectedCategoryIndex = selected
+    m.focusedCategoryIndex = selected
+    updateCategoryStyles()
+end sub
+
+sub updateCategoryStyles()
+    if m.categoryNodes = invalid then return
+    for i = 0 to m.categoryNodes.Count() - 1
+        node = m.categoryNodes[i]
+        if node = invalid then exit for
+        underline = node.findNode("underline")
+        lbl = node.findNode("label")
+        isSelected = (i = m.selectedCategoryIndex)
+        isFocused = (m.categoryFocusMode and i = m.focusedCategoryIndex)
+
+        if isSelected then
+            if underline <> invalid then underline.color = "0x0878FFFF"
+            if lbl <> invalid then
+                lbl.color = "0xFFFFFFFF"
+                lbl.font = "font:MediumBoldSystemFont"
+            end if
+        else if isFocused then
+            if underline <> invalid then underline.color = "0x42A5FFFF"
+            if lbl <> invalid then
+                lbl.color = "0xFFFFFFFF"
+                lbl.font = "font:MediumSystemFont"
+            end if
+        else
+            if underline <> invalid then underline.color = "0x00000000"
+            if lbl <> invalid then
+                lbl.color = "0xD0D3DCFF"
+                lbl.font = "font:MediumSystemFont"
+            end if
+        end if
+    end for
+end sub
+
+sub markSelectedCategory(index as integer)
+    m.selectedCategoryIndex = index
+    updateCategoryStyles()
+end sub
+
+sub onCategorySelected()
+    index = m.focusedCategoryIndex
+    if index < 0 or index >= m.categoryActions.Count() then return
+    action = m.categoryActions[index]
+    if action.action = "preset" then
+        markSelectedCategory(index)
+        applyFeedPreset(action.index)
+        focusChannelList()
+    end if
+end sub
+
+sub focusCategoryBar()
+    m.categoryFocusMode = true
+    m.focusedCategoryIndex = m.selectedCategoryIndex
+    if m.list <> invalid then m.list.SetFocus(false)
+    m.top.SetFocus(true)
+    updateCategoryStyles()
+end sub
+
+sub focusChannelList()
+    m.categoryFocusMode = false
+    updateCategoryStyles()
+    if m.list <> invalid then
+        m.list.SetFocus(true)
+    end if
+end sub
+
+sub moveCategoryFocus(delta as integer)
+    if m.categoryNodes = invalid or m.categoryNodes.Count() = 0 then return
+    newIndex = m.focusedCategoryIndex + delta
+    if newIndex < 0 then newIndex = 0
+    if newIndex >= m.categoryNodes.Count() then newIndex = m.categoryNodes.Count() - 1
+    m.focusedCategoryIndex = newIndex
+    updateCategoryStyles()
+end sub
+
+sub refreshPreviewEpgProgress()
+    if m.epgProgressFill = invalid then return
+    if m.currentEpg = invalid then
+        m.epgProgressFill.width = 0
+        if m.epgTimeRange <> invalid then m.epgTimeRange.text = ""
+        return
+    end if
+    nowStartSec = 0
+    nowEndSec = 0
+    if m.currentEpg.DoesExist("nowStartSec") then nowStartSec = toIntSafe(m.currentEpg.nowStartSec)
+    if m.currentEpg.DoesExist("nowEndSec") then nowEndSec = toIntSafe(m.currentEpg.nowEndSec)
+    if nowStartSec > 0 and nowEndSec > nowStartSec then
+        nowSec = CreateObject("roDateTime").AsSeconds()
+        duration = nowEndSec - nowStartSec
+        elapsed = nowSec - nowStartSec
+        if elapsed < 0 then elapsed = 0
+        if elapsed > duration then elapsed = duration
+        m.epgProgressFill.width = Int((560.0 * elapsed) / duration)
+        if m.epgTimeRange <> invalid then
+            remaining = nowEndSec - nowSec
+            if remaining < 0 then remaining = 0
+            m.epgTimeRange.text = cleanStr(m.currentEpg.nowStart, "") + " - " + cleanStr(m.currentEpg.nowEnd, "") + "   " + formatRemaining(remaining)
+        end if
+    else
+        m.epgProgressFill.width = 0
+    end if
+end sub
+
+sub refreshEpgProgressUI()
+    if m.currentEpg = invalid then return
+    if m.fullscreenEpgProgressFill = invalid then return
+    nowStartSec = 0
+    nowEndSec = 0
+    if m.currentEpg.DoesExist("nowStartSec") then nowStartSec = toIntSafe(m.currentEpg.nowStartSec)
+    if m.currentEpg.DoesExist("nowEndSec") then nowEndSec = toIntSafe(m.currentEpg.nowEndSec)
+    if nowStartSec > 0 and nowEndSec > nowStartSec then
+        nowSec = CreateObject("roDateTime").AsSeconds()
+        duration = nowEndSec - nowStartSec
+        elapsed = nowSec - nowStartSec
+        if elapsed < 0 then elapsed = 0
+        if elapsed > duration then elapsed = duration
+        m.fullscreenEpgProgressFill.width = Int((300.0 * elapsed) / duration)
+        if m.fullscreenEpgRemaining <> invalid then
+            remaining = nowEndSec - nowSec
+            if remaining < 0 then remaining = 0
+            m.fullscreenEpgRemaining.text = formatRemaining(remaining)
+        end if
+    end if
 end sub
 
 ' **************************************************************
@@ -1085,10 +1359,13 @@ sub clearEpgDisplay()
     m.epgLastFetchAt = 0
     if m.epgRefreshTimer <> invalid then m.epgRefreshTimer.control = "stop"
     hideFullscreenEpg()
-    if m.epgNowLabel <> invalid then m.epgNowLabel.text = ""
+    if m.epgNowLabel <> invalid then m.epgNowLabel.text = "Sin información"
     if m.epgNowMeta <> invalid then m.epgNowMeta.text = ""
     if m.epgNextLabel <> invalid then m.epgNextLabel.text = ""
-    if m.epgBox <> invalid then m.epgBox.visible = false
+    if m.epgTimeRange <> invalid then m.epgTimeRange.text = ""
+    if m.epgProgressFill <> invalid then m.epgProgressFill.width = 0
+    'Keep program info panel visible in the new guide layout.
+    if m.epgBox <> invalid and m.epgBox.id <> "programInfoPanel" then m.epgBox.visible = false
 end sub
 
 sub showEpgLoading(channelName as string)
@@ -1099,9 +1376,11 @@ sub showEpgLoading(channelName as string)
 end sub
 
 sub showEpgUnavailable()
-    if m.epgNowLabel <> invalid then m.epgNowLabel.text = "EPG: no information available"
+    if m.epgNowLabel <> invalid then m.epgNowLabel.text = "Sin información"
     if m.epgNowMeta <> invalid then m.epgNowMeta.text = ""
-    if m.epgNextLabel <> invalid then m.epgNextLabel.text = ""
+    if m.epgNextLabel <> invalid then m.epgNextLabel.text = "No hay información de EPG disponible para este canal."
+    if m.epgTimeRange <> invalid then m.epgTimeRange.text = ""
+    if m.epgProgressFill <> invalid then m.epgProgressFill.width = 0
     if m.epgBox <> invalid and not m.isFullScreen then m.epgBox.visible = true
 end sub
 
@@ -1125,9 +1404,9 @@ sub renderEpg()
 
     if m.epgNowLabel <> invalid then
         if nowTitle <> "" then
-            m.epgNowLabel.text = "Now: " + nowTitle
+            m.epgNowLabel.text = nowTitle
         else
-            m.epgNowLabel.text = "Now: -"
+            m.epgNowLabel.text = "Sin información"
         end if
     end if
 
@@ -1143,11 +1422,13 @@ sub renderEpg()
         if nextTitle <> "" then
             meta = ""
             if nextStart <> "" or nextEnd <> "" then meta = " (" + nextStart + " - " + nextEnd + ")"
-            m.epgNextLabel.text = "Next: " + nextTitle + meta
+            m.epgNextLabel.text = "A continuación: " + nextTitle + meta
         else
             m.epgNextLabel.text = ""
         end if
     end if
+
+    refreshPreviewEpgProgress()
 
     if m.epgBox <> invalid and not m.isFullScreen then m.epgBox.visible = true
 
@@ -1436,31 +1717,106 @@ end sub
 
 ' **************************************************************
 
-sub setChannel()
-    root = m.list.content
-    if root = invalid then return
-    if root.GetChildCount() = 0 then return
+sub onChannelItemFocused()
+    'No auto-play on focus. Update side info for the focused channel (lightweight).
+    updateFocusedChannelInfo()
+end sub
 
-    index = m.list.itemSelected
-    if index < 0 then return
+sub updateFocusedChannelInfo()
+    content = getFocusedChannelContent()
+    if content = invalid then return
+    name = cleanStr(content.title, "")
+    name = name.Replace(" [OFFLINE]", "")
+    if m.infoChannelName <> invalid then m.infoChannelName.text = name
+    logo = "pkg:/images/Image-not-found.png"
+    if content.hasField("HDListItemIconUrl") then
+        c = cleanStr(content.HDListItemIconUrl, "")
+        if c <> "" then logo = c
+    end if
+    if m.previewChannelLogo <> invalid then m.previewChannelLogo.uri = logo
+end sub
+
+function getFocusedChannelContent() as object
+    root = invalid
+    if m.list <> invalid then root = m.list.content
+    if root = invalid then return invalid
+    if root.GetChildCount() = 0 then return invalid
+    index = m.list.itemFocused
+    if index < 0 then index = 0
 
     if hasSectionChildren(root) then
-        content = getSectionItem(root, index)
-        m.currentSectionTitle = getSectionTitle(root, index)
+        return getSectionItem(root, index)
+    end if
+    if index >= root.GetChildCount() then return invalid
+    return root.GetChild(index)
+end function
+
+function getSelectedChannelContent() as object
+    root = invalid
+    if m.list <> invalid then root = m.list.content
+    if root = invalid then return invalid
+    if root.GetChildCount() = 0 then return invalid
+    index = m.list.itemSelected
+    if index < 0 then index = m.list.itemFocused
+    if index < 0 then return invalid
+
+    if hasSectionChildren(root) then
+        return getSectionItem(root, index)
+    end if
+    if index >= root.GetChildCount() then return invalid
+    return root.GetChild(index)
+end function
+
+sub onChannelItemSelected()
+    'Handled via key event to support "OK again on same playing channel => fullscreen".
+    'Ignoring to avoid double-trigger.
+end sub
+
+sub handleChannelOk()
+    content = getFocusedChannelContent()
+    if content = invalid then return
+    if content.url = invalid or cleanStr(content.url, "") = "" then return
+
+    currentUrl = ""
+    if m.currentContent <> invalid then currentUrl = cleanStr(m.currentContent.url, "")
+    selectedUrl = cleanStr(content.url, "")
+
+    isCurrentPlaying = false
+    if m.video <> invalid and m.video.state = "playing" and currentUrl <> "" and currentUrl = selectedUrl then
+        isCurrentPlaying = true
+    end if
+
+    if isCurrentPlaying then
+        'Second OK on same playing channel: go fullscreen.
+        hideFullscreenEpg()
+        m.isFullScreen = true
+        reassertVideoWindow()
+        updateStatusForMode()
+        return
+    end if
+
+    'First OK (or different channel): load preview.
+    selectAndPlayChannel(content)
+end sub
+
+sub selectAndPlayChannel(content as object)
+    if content = invalid then return
+
+    root = m.list.content
+    if root <> invalid and hasSectionChildren(root) then
+        idx = m.list.itemFocused
+        if idx < 0 then idx = 0
+        m.currentSectionTitle = getSectionTitle(root, idx)
     else
-        if index >= root.GetChildCount() then return
-        content = root.GetChild(index)
         m.currentSectionTitle = ""
     end if
 
-    if content = invalid then return
-    if content.url = invalid or content.url = "" then return
     m.currentChannelTitle = content.title
     hideFullscreenEpg()
     clearEpgDisplay()
+    updateFocusedChannelInfo()
     playContent(content, false)
 
-    'Keep the remote on the list so the user can immediately browse again.
     if m.list <> invalid then m.list.SetFocus(true)
 end sub
 
@@ -1561,7 +1917,7 @@ sub onKeyPress()
     'Never fail silently: if the dialog reference is gone, still load the
     'default feed so the user does not end up on a black screen.
     if dialog = invalid then
-        setStatus("Loading main feed...")
+        setStatus("Cargando lista principal...")
         loadChannels()
         return
     end if
@@ -1594,7 +1950,7 @@ sub onKeyPress()
         end if
         m.global.feedmode = "main"
         saveCurrentFeeds()
-        setStatus("Loading main feed...")
+        setStatus("Cargando lista principal...")
         loadChannels()
     else if selected = 1 then
         moviesUrl = getFeedPresetUrl("Movies", "")
@@ -1607,7 +1963,7 @@ sub onKeyPress()
         m.global.extrafeedurl = moviesUrl
         m.global.feedmode = "movies"
         saveCurrentFeeds()
-        setStatus("Loading movies feed...")
+        setStatus("Cargando lista de películas...")
         loadChannels()
     end if
 end sub

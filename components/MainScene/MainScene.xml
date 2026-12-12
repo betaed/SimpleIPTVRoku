@@ -8,85 +8,235 @@
 <script type="text/brightscript" uri="pkg:/source/library.brs"/>
 <script type="text/brightscript" uri="pkg:/components/MainScene/MainScene.brs"/>
 <children>
-    <!-- The Video node is a Group. Its window is expressed in scene/design
-         coordinates, so applyVideoWindow() scales it with the current UI
-         design resolution. -->
+    <!-- Video is a scene child behind uiRoot. uiRoot draws the guide with a
+         transparent preview hole; in fullscreen uiRoot is hidden so video fills screen. -->
     <Video
-    id="Video"
-    translation = "[800, 100]"
-    width = "960"
-    height= "540"
-    enableUI="false"/>
+        id="Video"
+        translation="[1280, 208]"
+        width="560"
+        height="315"
+        enableUI="false"/>
 
-    <!-- All 2D UI is authored for a 1920x1080 design. At startup the scene
-         scales this group to the device's current design resolution (HD or
-         FHD), so the layout is identical on both. -->
     <Group id="uiRoot">
+        <Group id="guideChrome">
+            <!-- Guide background with transparent hole for preview video -->
+            <Rectangle translation="[0, 0]" width="1920" height="208" color="0x080A10FF" />
+            <Rectangle translation="[0, 208]" width="1280" height="315" color="0x080A10FF" />
+            <Rectangle translation="[1840, 208]" width="80" height="315" color="0x080A10FF" />
+            <Rectangle translation="[0, 523]" width="1920" height="557" color="0x080A10FF" />
 
-    <!-- Opaque frame around the video window. Some streams make Roku's video
-         plane ignore the Video node window for a moment; this keeps that
-         plane from drawing under the channel list. Hidden in full screen. -->
-    <Group id="videoMask" visible="true">
-        <Rectangle translation="[0, 0]" width="800" height="1080" color="0x101010FF" />
-        <Rectangle translation="[800, 0]" width="1120" height="100" color="0x101010FF" />
-        <Rectangle translation="[800, 640]" width="1120" height="440" color="0x101010FF" />
-        <Rectangle translation="[1760, 0]" width="160" height="1080" color="0x101010FF" />
-        <!-- 4px yellow outline around the video preview window. -->
-        <Rectangle translation="[796, 96]" width="968" height="4" color="0xFFF200FF" />
-        <Rectangle translation="[796, 640]" width="968" height="4" color="0xFFF200FF" />
-        <Rectangle translation="[796, 100]" width="4" height="540" color="0xFFF200FF" />
-        <Rectangle translation="[1760, 100]" width="4" height="540" color="0xFFF200FF" />
-    </Group>
+        <!-- ==================== HEADER ==================== -->
+        <Group id="headerBar">
+            <Rectangle translation="[0, 0]" width="1920" height="86" color="0x080A10FF" />
+            <!-- TV icon (simple vector) -->
+            <Group id="tvIcon" translation="[60, 24]">
+                <Rectangle translation="[0, 0]" width="38" height="26" color="0x0878FFFF" />
+                <Rectangle translation="[3, 3]" width="32" height="20" color="0x080A10FF" />
+                <Rectangle translation="[14, 26]" width="10" height="3" color="0x0878FFFF" />
+                <Rectangle translation="[8, 29]" width="22" height="2" color="0x0878FFFF" />
+            </Group>
+            <Label
+                id="headerTitle"
+                translation="[110, 22]"
+                width="600"
+                height="44"
+                font="font:LargeBoldSystemFont"
+                color="0xFFFFFFFF"
+                text="Canales de TV" />
+            <Label
+                id="headerDateTime"
+                translation="[1260, 28]"
+                width="600"
+                height="34"
+                font="font:MediumSystemFont"
+                color="0xD0D3DCFF"
+                horizAlign="right"
+                text="" />
+        </Group>
 
-    <!-- EPG info for selected channel (list/preview mode). Hidden in fullscreen. -->
-    <Group id="epgBox" visible="false">
-        <Rectangle translation="[800, 660]" width="960" height="150" color="0x1A1A1ACC" />
-        <Rectangle translation="[800, 660]" width="960" height="3" color="0xFFF200FF" />
+        <!-- ==================== CATEGORIES BAR (individual options) ==================== -->
+        <Group id="categoryBar" translation="[60, 96]">
+            <Rectangle translation="[0, 68]" width="1800" height="1" color="0x353945FF" />
+            <LayoutGroup id="categoryRow" layoutDirection="horiz" translation="[10, 10]" itemSpacings="[36]">
+                <!-- populated in code -->
+            </LayoutGroup>
+        </Group>
+
+        <!-- ==================== LEFT PANEL: CHANNEL LIST ==================== -->
+        <Group id="leftPanel" translation="[60, 188]">
+            <Rectangle translation="[0, 0]" width="1180" height="700" color="0x191A21E6" />
+            <Rectangle translation="[0, 0]" width="1180" height="1" color="0x353945FF" />
+            <Rectangle translation="[0, 699]" width="1180" height="1" color="0x353945FF" />
+            <Rectangle translation="[0, 0]" width="1" height="700" color="0x353945FF" />
+            <Rectangle translation="[1179, 0]" width="1" height="700" color="0x353945FF" />
+
+            <MarkupList
+                id="list"
+                translation="[20, 16]"
+                itemSize="[1140, 90]"
+                itemSpacing="[0, 6]"
+                numRows="7"
+                itemComponentName="ChannelItem"
+                drawFocusFeedback="false"
+                vertFocusAnimationStyle="fixedFocusWrap" />
+        </Group>
+
+        <!-- ==================== RIGHT PANEL: PREVIEW ==================== -->
+        <Group id="rightPanel" translation="[1260, 188]">
+            <!-- Preview container frame (leaves 560x315 hole for video) -->
+            <Rectangle translation="[0, 0]" width="600" height="20" color="0x191A21E6" />
+            <Rectangle translation="[0, 335]" width="600" height="45" color="0x191A21E6" />
+            <Rectangle translation="[0, 20]" width="20" height="315" color="0x191A21E6" />
+            <Rectangle translation="[580, 20]" width="20" height="315" color="0x191A21E6" />
+            <Rectangle translation="[0, 0]" width="600" height="1" color="0x353945FF" />
+            <Rectangle translation="[0, 379]" width="600" height="1" color="0x353945FF" />
+            <Rectangle translation="[0, 0]" width="1" height="380" color="0x353945FF" />
+            <Rectangle translation="[599, 0]" width="1" height="380" color="0x353945FF" />
+
+            <!-- Video frame border (subtle) -->
+            <Group id="previewFrame">
+                <Rectangle translation="[18, 18]" width="564" height="2" color="0x353945FF" />
+                <Rectangle translation="[18, 335]" width="564" height="2" color="0x353945FF" />
+                <Rectangle translation="[18, 18]" width="2" height="319" color="0x353945FF" />
+                <Rectangle translation="[580, 18]" width="2" height="319" color="0x353945FF" />
+            </Group>
+
+            <Poster
+                id="previewChannelLogo"
+                translation="[514, 28]"
+                width="56"
+                height="56"
+                loadWidth="56"
+                loadHeight="56"
+                loadDisplayMode="scaleToFit"
+                uri="pkg:/images/Image-not-found.png" />
+
+            <Label
+                id="previewHint"
+                translation="[30, 344]"
+                width="540"
+                height="28"
+                font="font:SmallestSystemFont"
+                color="0x9297A3FF"
+                text="OK: reproducir  |  OK de nuevo: pantalla completa" />
+
+            <!-- ==================== PROGRAM INFO ==================== -->
+            <Group id="programInfoPanel" translation="[0, 396]">
+                <Rectangle translation="[0, 0]" width="600" height="304" color="0x191A21FF" />
+                <Rectangle translation="[0, 0]" width="600" height="1" color="0x353945FF" />
+                <Rectangle translation="[0, 303]" width="600" height="1" color="0x353945FF" />
+                <Rectangle translation="[0, 0]" width="1" height="304" color="0x353945FF" />
+                <Rectangle translation="[599, 0]" width="1" height="304" color="0x353945FF" />
+
+                <Label
+                    id="infoChannelName"
+                    translation="[20, 16]"
+                    width="560"
+                    height="28"
+                    font="font:SmallBoldSystemFont"
+                    color="0x42A5FFFF"
+                    text="" />
+
+                <Label
+                    id="epgNowLabel"
+                    translation="[20, 50]"
+                    width="560"
+                    height="40"
+                    font="font:MediumBoldSystemFont"
+                    color="0xFFFFFFFF"
+                    text="Sin información" />
+
+                <Label
+                    id="epgNowMeta"
+                    translation="[20, 94]"
+                    width="560"
+                    height="30"
+                    font="font:SmallSystemFont"
+                    color="0xD0D3DCFF"
+                    text="" />
+
+                <Label
+                    id="epgNextLabel"
+                    translation="[20, 132]"
+                    width="560"
+                    height="84"
+                    font="font:SmallSystemFont"
+                    color="0xD0D3DCFF"
+                    wrap="true"
+                    maxLines="3"
+                    text="" />
+
+                <Rectangle id="epgProgressTrack" translation="[20, 236]" width="560" height="8" color="0x353945FF" />
+                <Rectangle id="epgProgressFill" translation="[20, 236]" width="0" height="8" color="0x0878FFFF" />
+
+                <Label
+                    id="epgTimeRange"
+                    translation="[20, 252]"
+                    width="560"
+                    height="28"
+                    font="font:SmallestSystemFont"
+                    color="0x9297A3FF"
+                    text="" />
+            </Group>
+        </Group>
+
+        <!-- ==================== BOTTOM BAR ==================== -->
+        <Group id="bottomBar" translation="[60, 970]">
+            <Rectangle translation="[0, 0]" width="1800" height="85" color="0x191A21F2" />
+            <Rectangle translation="[0, 0]" width="1800" height="1" color="0x353945FF" />
+            <Label
+                id="bottomHelp"
+                translation="[30, 28]"
+                width="1740"
+                height="30"
+                font="font:SmallestSystemFont"
+                color="0xD0D3DCFF"
+                horizAlign="center"
+                text="◀ ▶  Cambiar categoría     ▲ ▼  Navegar     OK  Seleccionar / Pantalla completa     *  Opciones" />
+        </Group>
+
+        <!-- Status (small, unobtrusive) -->
         <Label
-            id="epgNowLabel"
-            translation="[820, 675]"
-            width="920"
-            height="38"
-            font="font:SmallBoldSystemFont"
-            color="0xFFFFFFFF"
-            text="" />
-        <Label
-            id="epgNowMeta"
-            translation="[820, 715]"
-            width="920"
-            height="34"
-            font="font:SmallSystemFont"
-            color="0xDDDDDDFF"
-            text="" />
-        <Label
-            id="epgNextLabel"
-            translation="[820, 752]"
-            width="920"
-            height="40"
-            font="font:SmallSystemFont"
-            color="0xBBBBBBFF"
-            text="" />
-    </Group>
+            id="statusLabel"
+            translation="[80, 900]"
+            width="1140"
+            height="28"
+            font="font:SmallestSystemFont"
+            color="0x9297A3FF"
+            text="Selecciona una lista para cargar canales." />
+        </Group>
 
-    <!-- MarkupList + custom ChannelItem so every channel logo is a uniform
-         100x100 (loadWidth/loadHeight + scaleToFit) with a safe placeholder. -->
-    <!-- 3px yellow border around the channel list -->
-    <Group id="listFrame" visible="true">
-        <Rectangle translation="[147, 147]" width="566" height="3" color="0xFFF200FF" />
-        <Rectangle translation="[147, 658]" width="566" height="3" color="0xFFF200FF" />
-        <Rectangle translation="[147, 150]" width="3" height="508" color="0xFFF200FF" />
-        <Rectangle translation="[710, 150]" width="3" height="508" color="0xFFF200FF" />
-    </Group>
+        <!-- Loading overlay (whole screen) -->
+        <Group id="loadingOverlay" visible="false">
+            <Rectangle width="1920" height="1080" color="0x00000088" />
+            <Rectangle translation="[660, 470]" width="600" height="140" color="0x191A21F2" />
+            <Rectangle translation="[660, 470]" width="600" height="2" color="0x0878FFFF" />
+            <BusySpinner id="loadingSpinner" translation="[920, 490]" />
+            <Label
+                id="loadingLabel"
+                translation="[680, 555]"
+                width="560"
+                height="40"
+                font="font:SmallSystemFont"
+                color="0xFFFFFFFF"
+                horizAlign="center"
+                text="Cargando canales..." />
+        </Group>
 
-    <MarkupList
-    	id="list"
-    	translation="[150, 150]"
-    	itemSize="[560, 100]"
-    	itemSpacing="[0, 2]"
-    	numRows="5"
-    	itemComponentName="ChannelItem"
-    	vertFocusAnimationStyle="fixedFocusWrap"
-    	/>
+        <!-- Buffering overlay (over preview) -->
+        <Group id="bufferOverlay" visible="false">
+            <Rectangle id="bufferBox" translation="[1460, 270]" width="200" height="120" color="0x00000099" />
+            <BusySpinner id="bufferSpinner" translation="[1520, 285]" />
+            <Label
+                id="bufferLabel"
+                translation="[1290, 360]"
+                width="560"
+                height="30"
+                font="font:SmallestSystemFont"
+                color="0xFFFFFFFF"
+                horizAlign="center"
+                text="Cargando..." />
+        </Group>
 
     <!-- Fullscreen EPG overlay (toggled with OK). 15% height, 20px above bottom. -->
     <Group id="fullscreenEpgOverlay" visible="false">
@@ -97,7 +247,6 @@
         <Rectangle translation="[1200, 898]" width="360" height="162" color="0x362C18FF" />
         <Rectangle translation="[1560, 898]" width="360" height="162" color="0x5A4632FF" />
 
-        <!-- Left block: channel logo -->
         <Poster
             id="fullscreenEpgIcon"
             translation="[70, 934]"
@@ -108,7 +257,6 @@
             loadDisplayMode="scaleToFit"
             uri="pkg:/images/Image-not-found.png" />
 
-        <!-- Channel name (small, bold, white) -->
         <Label
             id="fullscreenEpgChannel"
             translation="[70, 1030]"
@@ -119,10 +267,8 @@
             horizAlign="center"
             text="" />
 
-        <!-- Separator vertical #1 -->
         <Rectangle translation="[280, 914]" width="1" height="126" color="0xFFFFFF1FFF" />
 
-        <!-- Center column: program name + subtitle/detail -->
         <Label
             id="fullscreenEpgProgram"
             translation="[310, 922]"
@@ -140,7 +286,6 @@
             color="0xFDFDFDFF"
             text="" />
 
-        <!-- Right column: start time -->
         <Label
             id="fullscreenEpgStartTime"
             translation="[900, 934]"
@@ -158,10 +303,8 @@
             color="0xA8A8A8FF"
             text="Inicio" />
 
-        <!-- Separator vertical #2 -->
         <Rectangle translation="[1060, 926]" width="1" height="74" color="0xFFFFFF59FF" />
 
-        <!-- End time -->
         <Label
             id="fullscreenEpgEndTime"
             translation="[1085, 934]"
@@ -179,10 +322,8 @@
             color="0xA8A8A8FF"
             text="Fin" />
 
-        <!-- Separator vertical #3 -->
         <Rectangle translation="[1245, 926]" width="1" height="74" color="0xFFFFFF59FF" />
 
-        <!-- Date / current time column -->
         <Group id="fullscreenEpgCalendarIcon" translation="[1275, 932]">
             <Rectangle translation="[0, 4]" width="22" height="18" color="0xFAFAFAFF" />
             <Rectangle translation="[2, 8]" width="18" height="12" color="0x2A241EFF" />
@@ -211,7 +352,6 @@
             color="0xFDFDFDFF"
             text="" />
 
-        <!-- Progress bar + remaining time -->
         <Rectangle id="fullscreenEpgProgressTrack" translation="[900, 1020]" width="300" height="10" color="0xFFFFFF38FF" />
         <Rectangle id="fullscreenEpgProgressFill" translation="[900, 1020]" width="0" height="10" color="0x0F79FDFF" />
         <Label
@@ -223,110 +363,22 @@
             color="0xD8D8D8FF"
             text="" />
     </Group>
-
-    <!-- Status/error text stays visible so the player never shows a plain
-         black screen without an explanation. -->
-    <Label
-    	id="statusLabel"
-    	translation="[150, 1010]"
-    	width="1600"
-    	height="50"
-    	font="font:MediumSystemFont"
-    	color="0xDDDDDDFF"
-    	text="Loading channels, please wait..."
-    	visible="false"/>
-
-    <!-- Buffering indicator. The Video node's built-in progress/buffering
-         bar is only drawn when the video is full screen, so list mode gets
-         its own spinner. It is 2D UI, so it stays on top of the video. -->
-    <Group id="bufferOverlay" visible="false">
-        <Group id="bufferBox" translation="[1100, 305]">
-            <Rectangle width="360" height="130" color="0x000000CC" />
-            <BusySpinner
-                id="bufferSpinner"
-                translation="[148, 16]"
-                uri="pkg:/images/spinner.png"
-                spinInterval="1"
-                clockwise="true"
-                control="stop" />
-            <Label
-                id="bufferLabel"
-                translation="[30, 88]"
-                width="300"
-                height="40"
-                font="font:MediumSystemFont"
-                color="0xFFFFFFFF"
-                horizAlign="center"
-                text="Loading channel..." />
-        </Group>
     </Group>
 
-    <!-- Playlist loading overlay. While it is visible focus moves off the
-         list and onKeyEvent blocks input, so the user cannot select stale
-         channels from the previous playlist. -->
-    <Group id="loadingOverlay" visible="false">
-        <Rectangle width="1920" height="1080" color="0x000000CC" />
-        <Group translation="[860, 470]">
-            <BusySpinner
-                id="loadingSpinner"
-                uri="pkg:/images/spinner.png"
-                spinInterval="1"
-                clockwise="true"
-                control="stop" />
-            <Label
-                id="loadingLabel"
-                translation="[0, 82]"
-                width="200"
-                height="40"
-                font="font:MediumSystemFont"
-                color="0xFFFFFFFF"
-                horizAlign="center"
-                text="Loading channels..." />
-        </Group>
-    </Group>
-
-    <!-- Named playlist picker, opened from Options (★). -->
+    <!-- Hidden legacy nodes kept for code compatibility (not used visually) -->
+    <Group id="videoMask" visible="false" />
+    <Group id="listFrame" visible="false" />
+    <Group id="epgBox" visible="false" />
     <Group id="presetOverlay" visible="false">
-        <Rectangle width="1920" height="1080" color="0x000000CC" />
-        <Rectangle translation="[560, 130]" width="800" height="780" color="0x111111FF" />
-        <Label
-            translation="[600, 170]"
-            width="720" height="60"
-            text="PLAYLISTS"
-            font="font:MediumSystemFont"
-            color="0xFFFFFFFF"
-            horizAlign="center" />
-        <Label
-            translation="[600, 225]"
-            width="720" height="40"
-            text="Select a playlist (Back to cancel)"
-            font="font:SmallSystemFont"
-            color="0xBBBBBBFF"
-            horizAlign="center" />
-        <LabelList
-            id="presetList"
-            translation="[600, 285]"
-            itemSize="[720, 64]"
-            itemSpacing="[0, 2]"
-            numRows="7"
-            vertFocusAnimationStyle="fixedFocusWrap"
-            color="0xDDDDDDFF"
-            focusedColor="0xFFFFFFFF" />
+        <MarkupList id="presetList" translation="[0,0]" itemSize="[10,10]" numRows="1" />
     </Group>
 
-    <get_channel_list
-    	id="get_channel_list"
-    	control="STOP"/>
+    <Timer id="previewDebounce" duration="0.6" repeat="false" />
 
-    <save_feed_url
-    	id="save_feed_url"
-    	control="STOP"/>
-
-    <get_epg
-    	id="get_epg"
-    	control="STOP"/>
-
-    </Group>
+    <!-- Tasks -->
+    <save_feed_url id="save_feed_url" />
+    <get_channel_list id="get_channel_list" />
+    <get_epg id="get_epg" />
 
 </children>
 </component>
