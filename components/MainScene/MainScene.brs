@@ -17,6 +17,9 @@ sub init()
 
     m.list = m.top.FindNode("list")
     m.list.ObserveField("itemFocused", "onChannelItemFocused")
+    'MarkupList handles OK itself and may not pass it up to onKeyEvent, so the
+    'selection must also be observed here or "click on a channel" does nothing.
+    m.list.ObserveField("itemSelected", "onChannelItemSelected")
 
     m.video = m.top.FindNode("Video")
     m.video.ObserveField("state", "checkState")
@@ -183,6 +186,16 @@ sub init()
     m.favoriteSet = urlSet(m.favoriteUrls)
     m.historyUrls = loadUrlList("history")
 
+    'Debug prints go to the Roku debug console (telnet <roku-ip> 8085).
+    'Set to false once playback is confirmed working.
+    m.debug = true
+    'One OK press can arrive via itemSelected, via onKeyEvent, or both.
+    m.okGuard = CreateObject("roTimespan")
+    m.okGuard.Mark()
+    m.okGuardArmed = false
+    'Throttle for the "program ended, refresh EPG" check.
+    m.epgEndRetryAt = 0
+
     setStatus("Selecciona una categoría para cargar canales.")
     applyDesignScale()
     buildCategoryBar()
@@ -277,7 +290,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return false
     else if key = "OK" then
-        handleChannelOk()
+        triggerChannelOk("onKeyEvent")
         return true
     else if key = "back" then
         if m.libraryView <> "" then
@@ -308,6 +321,7 @@ sub checkState()
     if videoUrl <> "" and videoUrl <> currentUrl then return
 
     state = m.video.state
+    dbg("video state=" + state + " url=" + currentUrl)
 
     if state = "playing" then
         m.playTimeout.control = "stop"
@@ -339,6 +353,7 @@ sub checkState()
         if errMsg = invalid or errMsg = "" then errMsg = "Unknown playback error"
         errCode = ""
         if m.video.errorCode <> invalid then errCode = str(m.video.errorCode).Trim()
+        dbg("video ERROR code=" + errCode + " msg=" + errMsg)
         showVideoError("Error " + errCode + ": " + errMsg + ". This channel has been marked as offline.")
         restoreDefaultBackground()
     else if state = "buffering" then
@@ -1006,6 +1021,30 @@ sub onClockTick()
     end if
     'Refresh preview progress bar.
     refreshPreviewEpgProgress()
+    'When the current program ends, ask for the next one.
+    checkEpgProgramEnded()
+end sub
+
+'The EPG task serves repeat requests from its cache, so refreshing when the
+'current program ends is cheap. Retries are throttled to once every 2 minutes
+'in case the guide has no newer data.
+sub checkEpgProgramEnded()
+    if m.currentContent = invalid then return
+    if m.video = invalid or m.video.state <> "playing" then return
+    if m.currentEpg = invalid then return
+    if m.epgRequestedForUrl = "" then return
+
+    endSec = 0
+    if m.currentEpg.DoesExist("nowEndSec") then endSec = toIntSafe(m.currentEpg.nowEndSec)
+    if endSec <= 0 then return
+
+    nowSec = CreateObject("roDateTime").AsSeconds()
+    if nowSec < endSec then return
+    if nowSec < m.epgEndRetryAt then return
+
+    m.epgEndRetryAt = nowSec + 120
+    dbg("EPG program ended, refreshing")
+    requestEpgForContent(m.currentContent, true)
 end sub
 
 sub updateHeaderDateTime()
@@ -1200,8 +1239,10 @@ end sub
 ' EPG (selected channel only, temporary)
 ' **************************************************************
 
-sub requestEpgForContent(content as object)
-    clearEpgDisplay()
+sub requestEpgForContent(content as object, silent = false as boolean)
+    'silent = refresh in place: keep the information on screen until the
+    'new result arrives instead of blanking the panel and the fullscreen overlay.
+    if not silent then clearEpgDisplay()
 
     if content = invalid then return
 
@@ -1225,7 +1266,7 @@ sub requestEpgForContent(content as object)
 
     m.epgGeneration = m.epgGeneration + 1
     m.currentEpgChannelId = channelId
-    m.currentEpg = invalid
+    if not silent then m.currentEpg = invalid
     m.epgLastFetchAt = CreateObject("roDateTime").AsSeconds()
 
     if m.epgRefreshTimer <> invalid then
@@ -1238,7 +1279,7 @@ sub requestEpgForContent(content as object)
         'Do not STOP a running Task from the render thread (can timeout/hang).
         'Queue this request; onEpgState()/onEpgResult() will start it when idle.
         m.epgPendingContent = content
-        showEpgLoading(channelName)
+        if not silent then showEpgLoading(channelName)
         return
     end if
 
@@ -1251,7 +1292,7 @@ sub requestEpgForContent(content as object)
     m.get_epg.requestGeneration = m.epgGeneration
     m.get_epg.control = "RUN"
 
-    showEpgLoading(channelName)
+    if not silent then showEpgLoading(channelName)
 end sub
 
 sub onEpgState()
@@ -1357,6 +1398,7 @@ sub clearEpgDisplay()
     m.currentEpg = invalid
     m.currentEpgChannelId = ""
     m.epgLastFetchAt = 0
+    m.epgEndRetryAt = 0
     if m.epgRefreshTimer <> invalid then m.epgRefreshTimer.control = "stop"
     hideFullscreenEpg()
     if m.epgNowLabel <> invalid then m.epgNowLabel.text = "Sin información"
@@ -1768,14 +1810,44 @@ function getSelectedChannelContent() as object
 end function
 
 sub onChannelItemSelected()
-    'Handled via key event to support "OK again on same playing channel => fullscreen".
-    'Ignoring to avoid double-trigger.
+    'Fired when the list consumes the OK key. Same guards as onKeyEvent, since
+    'this path does not go through it.
+    if m.loading then return
+    if m.isFullScreen then return
+    if m.categoryFocusMode then return
+    if m.presetOverlay <> invalid and m.presetOverlay.visible then return
+    if m.keyboardDialog <> invalid or m.searchDialog <> invalid or m.errorDialog <> invalid or m.feedDialog <> invalid then return
+    triggerChannelOk("itemSelected")
+end sub
+
+'Single entry point for OK on a channel. Handles each press once even if it
+'is reported both by itemSelected and by onKeyEvent.
+sub triggerChannelOk(source as string)
+    dbg("OK received via " + source)
+    if m.okGuardArmed and m.okGuard.TotalMilliseconds() < 400 then
+        dbg("OK ignored (duplicate of the same press)")
+        return
+    end if
+    m.okGuard.Mark()
+    m.okGuardArmed = true
+    handleChannelOk()
+end sub
+
+sub dbg(message as string)
+    if m.debug = true then print "[MainScene] "; message
 end sub
 
 sub handleChannelOk()
     content = getFocusedChannelContent()
-    if content = invalid then return
-    if content.url = invalid or cleanStr(content.url, "") = "" then return
+    if content = invalid then
+        dbg("handleChannelOk: no content for focused item")
+        return
+    end if
+    dbg("handleChannelOk: title=" + cleanStr(content.title, "?") + " url=" + cleanStr(content.url, "(none)"))
+    if content.url = invalid or cleanStr(content.url, "") = "" then
+        dbg("handleChannelOk: item has no URL (section header?)")
+        return
+    end if
 
     currentUrl = ""
     if m.currentContent <> invalid then currentUrl = cleanStr(m.currentContent.url, "")
@@ -1790,6 +1862,9 @@ sub handleChannelOk()
         'Second OK on same playing channel: go fullscreen.
         hideFullscreenEpg()
         m.isFullScreen = true
+        'The list is hidden in fullscreen. Move focus to the scene so the hidden
+        'list does not swallow OK/up/down; onKeyEvent handles fullscreen keys.
+        m.top.SetFocus(true)
         reassertVideoWindow()
         updateStatusForMode()
         return
@@ -1825,6 +1900,7 @@ sub playContent(content as object, forceRetry as boolean)
 
     url = cleanStr(content.url, "")
     if not isValidFeedUrl(url) then
+        dbg("playContent: invalid URL [" + url + "]")
         showVideoError("This channel has an invalid URL.")
         return
     end if
@@ -1855,6 +1931,8 @@ sub playContent(content as object, forceRetry as boolean)
     playItem = content.clone(true)
     playItem.streamFormat = streamFormatForUrl(url)
     playItem.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
+
+    dbg("play url=" + url + " streamFormat=[" + cleanStr(playItem.streamFormat, "") + "]")
 
     m.video.EnableCookies()
     m.video.SetCertificatesFile("common:/certs/ca-bundle.crt")
