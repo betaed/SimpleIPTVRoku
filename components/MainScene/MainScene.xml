@@ -57,6 +57,8 @@
         <!-- ==================== CATEGORIES BAR (individual options) ==================== -->
         <Group id="categoryBar" translation="[60, 96]">
             <Rectangle translation="[0, 68]" width="1800" height="1" color="0x353945FF" />
+            <!-- Focus box: positioned from code, independent of the LayoutGroup -->
+            <Rectangle id="categoryFocusBox" visible="false" translation="[10, 10]" width="90" height="44" color="0x0878FFFF" />
             <LayoutGroup id="categoryRow" layoutDirection="horiz" translation="[10, 10]" itemSpacings="[36]">
                 <!-- populated in code -->
             </LayoutGroup>
