@@ -184,15 +184,27 @@
         <Group id="bottomBar" translation="[60, 970]">
             <Rectangle translation="[0, 0]" width="1800" height="85" color="0x191A21F2" />
             <Rectangle translation="[0, 0]" width="1800" height="1" color="0x353945FF" />
-            <Label
-                id="bottomHelp"
-                translation="[30, 28]"
-                width="1740"
-                height="30"
-                font="font:SmallestSystemFont"
-                color="0xD0D3DCFF"
-                horizAlign="center"
-                text="◀ ▶  Cambiar categoría     ▲ ▼  Navegar     OK  Seleccionar / Pantalla completa     *  Opciones" />
+            <!-- Referenced by MainScene.brs; kept hidden. The hints are drawn below
+                 with PNG icons because the system fonts have no arrow glyphs. -->
+            <Label id="bottomHelp" visible="false" />
+            <LayoutGroup
+                id="bottomHints"
+                translation="[900, 42]"
+                layoutDirection="horiz"
+                horizAlignment="center"
+                vertAlignment="center"
+                itemSpacings="[6,14,64,6,14,64,12,64,12]">
+                <Poster uri="pkg:/images/arrow_left.png" width="26" height="26" blendColor="0xD0D3DCFF" />
+                <Poster uri="pkg:/images/arrow_right.png" width="26" height="26" blendColor="0xD0D3DCFF" />
+                <Label font="font:SmallestSystemFont" color="0xD0D3DCFF" text="Cambiar categoría" />
+                <Poster uri="pkg:/images/arrow_up.png" width="26" height="26" blendColor="0xD0D3DCFF" />
+                <Poster uri="pkg:/images/arrow_down.png" width="26" height="26" blendColor="0xD0D3DCFF" />
+                <Label font="font:SmallestSystemFont" color="0xD0D3DCFF" text="Navegar" />
+                <Label font="font:SmallestSystemFont" color="0x42A5FFFF" text="OK" />
+                <Label font="font:SmallestSystemFont" color="0xD0D3DCFF" text="Seleccionar / Pantalla completa" />
+                <Label font="font:SmallestSystemFont" color="0x42A5FFFF" text="*" />
+                <Label font="font:SmallestSystemFont" color="0xD0D3DCFF" text="Opciones" />
+            </LayoutGroup>
         </Group>
 
         <!-- Status (small, unobtrusive) -->
@@ -363,15 +375,42 @@
             color="0xD8D8D8FF"
             text="" />
     </Group>
+
+        <!-- Options menu (* key): playlists, URL, search, favorites, history -->
+        <Group id="presetOverlay" visible="false">
+            <Rectangle width="1920" height="1080" color="0x000000B3" />
+            <Rectangle translation="[560, 150]" width="800" height="780" color="0x191A21F2" />
+            <Rectangle translation="[560, 150]" width="800" height="3" color="0x0878FFFF" />
+            <Label
+                translation="[600, 180]"
+                width="720"
+                height="44"
+                font="font:MediumBoldSystemFont"
+                color="0xFFFFFFFF"
+                text="Opciones" />
+            <LabelList
+                id="presetList"
+                translation="[600, 250]"
+                itemSize="[720, 52]"
+                numRows="11"
+                vertFocusAnimationStyle="floatingFocus"
+                color="0xD0D3DCFF"
+                focusedColor="0xFFFFFFFF" />
+            <Label
+                translation="[600, 870]"
+                width="720"
+                height="30"
+                font="font:SmallestSystemFont"
+                color="0x9297A3FF"
+                horizAlign="center"
+                text="OK  Seleccionar        Atrás  Cerrar" />
+        </Group>
     </Group>
 
     <!-- Hidden legacy nodes kept for code compatibility (not used visually) -->
     <Group id="videoMask" visible="false" />
     <Group id="listFrame" visible="false" />
     <Group id="epgBox" visible="false" />
-    <Group id="presetOverlay" visible="false">
-        <MarkupList id="presetList" translation="[0,0]" itemSize="[10,10]" numRows="1" />
-    </Group>
 
     <Timer id="previewDebounce" duration="0.6" repeat="false" />
 
