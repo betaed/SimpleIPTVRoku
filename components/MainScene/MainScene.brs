@@ -260,6 +260,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
 
     'Category focus mode: left/right moves between category options.
     if m.categoryFocusMode then
+        dbg("category mode key: " + key)
         if key = "down" then
             focusChannelList()
             return true
@@ -1065,6 +1066,8 @@ sub buildCategoryBar()
 
     m.categoryActions = []
     m.categoryNodes = []
+    m.categoryScrollX = 0
+    m.categoryRow.translation = [10, 10]
 
     selected = 0
     currentUrl = currentFeedUrl()
@@ -1080,7 +1083,17 @@ sub buildCategoryBar()
         w = (Len(name) * 13) + 24
         if w < 90 then w = 90
 
-        'Underline / focus indicator (hidden by default)
+        'Focus background (hidden by default). Separate from the underline so
+        'the focused option looks different from the selected one.
+        bg = CreateObject("roSGNode", "Rectangle")
+        bg.id = "bg"
+        bg.translation = [0, 0]
+        bg.width = w
+        bg.height = 44
+        bg.color = "0x00000000"
+        node.appendChild(bg)
+
+        'Underline = the option whose playlist is currently loaded
         underline = CreateObject("roSGNode", "Rectangle")
         underline.id = "underline"
         underline.translation = [0, 44]
@@ -1117,31 +1130,67 @@ sub updateCategoryStyles()
     for i = 0 to m.categoryNodes.Count() - 1
         node = m.categoryNodes[i]
         if node = invalid then exit for
+        bg = node.findNode("bg")
         underline = node.findNode("underline")
         lbl = node.findNode("label")
         isSelected = (i = m.selectedCategoryIndex)
         isFocused = (m.categoryFocusMode and i = m.focusedCategoryIndex)
 
+        bgColor = "0x00000000"
+        lineColor = "0x00000000"
+        textColor = "0xD0D3DCFF"
+        textFont = "font:MediumSystemFont"
+
+        'Selected = loaded playlist: blue underline.
         if isSelected then
-            if underline <> invalid then underline.color = "0x0878FFFF"
-            if lbl <> invalid then
-                lbl.color = "0xFFFFFFFF"
-                lbl.font = "font:MediumBoldSystemFont"
-            end if
-        else if isFocused then
-            if underline <> invalid then underline.color = "0x42A5FFFF"
-            if lbl <> invalid then
-                lbl.color = "0xFFFFFFFF"
-                lbl.font = "font:MediumSystemFont"
-            end if
-        else
-            if underline <> invalid then underline.color = "0x00000000"
-            if lbl <> invalid then
-                lbl.color = "0xD0D3DCFF"
-                lbl.font = "font:MediumSystemFont"
-            end if
+            lineColor = "0x0878FFFF"
+            textColor = "0xFFFFFFFF"
+            textFont = "font:MediumBoldSystemFont"
+        end if
+        'Focused = where the remote is: filled background. Shown independently
+        'of the selection, so moving the focus is always visible.
+        if isFocused then
+            bgColor = "0x0878FFAA"
+            textColor = "0xFFFFFFFF"
+            textFont = "font:MediumBoldSystemFont"
+        end if
+
+        if bg <> invalid then bg.color = bgColor
+        if underline <> invalid then underline.color = lineColor
+        if lbl <> invalid then
+            lbl.color = textColor
+            lbl.font = textFont
         end if
     end for
+    ensureCategoryVisible()
+end sub
+
+'Keeps the focused option on screen when there are more options than fit in
+'the bar (the row scrolls horizontally).
+sub ensureCategoryVisible()
+    if m.categoryRow = invalid or m.categoryNodes = invalid then return
+    if m.categoryNodes.Count() = 0 then return
+    if m.categoryScrollX = invalid then m.categoryScrollX = 0
+
+    idx = m.selectedCategoryIndex
+    if m.categoryFocusMode then idx = m.focusedCategoryIndex
+    if idx < 0 or idx >= m.categoryNodes.Count() then return
+
+    spacing = 36
+    viewWidth = 1780
+    left = 0
+    for i = 0 to idx - 1
+        left = left + m.categoryNodes[i].catWidth + spacing
+    end for
+    right = left + m.categoryNodes[idx].catWidth
+
+    offset = m.categoryScrollX
+    if right - offset > viewWidth then offset = right - viewWidth
+    if left - offset < 0 then offset = left
+    if offset <> m.categoryScrollX then
+        m.categoryScrollX = offset
+        m.categoryRow.translation = [10 - offset, 10]
+    end if
 end sub
 
 sub markSelectedCategory(index as integer)
@@ -1181,6 +1230,7 @@ sub moveCategoryFocus(delta as integer)
     newIndex = m.focusedCategoryIndex + delta
     if newIndex < 0 then newIndex = 0
     if newIndex >= m.categoryNodes.Count() then newIndex = m.categoryNodes.Count() - 1
+    dbg("category focus: " + m.focusedCategoryIndex.ToStr() + " -> " + newIndex.ToStr() + " of " + m.categoryNodes.Count().ToStr())
     m.focusedCategoryIndex = newIndex
     updateCategoryStyles()
 end sub
@@ -1871,11 +1921,20 @@ sub handleChannelOk()
     end if
 
     'First OK (or different channel): load preview.
-    selectAndPlayChannel(content)
+    'try/catch so a runtime error in the play path is printed instead of
+    'silently stopping playback.
+    try
+        selectAndPlayChannel(content)
+    catch err
+        dbg("ERROR while starting playback: " + cleanStr(err.message, "unknown"))
+        print err
+        setStatus("Playback error: " + cleanStr(err.message, "unknown"))
+    end try
 end sub
 
 sub selectAndPlayChannel(content as object)
     if content = invalid then return
+    dbg("selectAndPlayChannel: start")
 
     root = m.list.content
     if root <> invalid and hasSectionChildren(root) then
@@ -1887,9 +1946,12 @@ sub selectAndPlayChannel(content as object)
     end if
 
     m.currentChannelTitle = content.title
+    dbg("selectAndPlayChannel: section=[" + m.currentSectionTitle + "]")
     hideFullscreenEpg()
     clearEpgDisplay()
+    dbg("selectAndPlayChannel: epg cleared")
     updateFocusedChannelInfo()
+    dbg("selectAndPlayChannel: info updated, calling playContent")
     playContent(content, false)
 
     if m.list <> invalid then m.list.SetFocus(true)
@@ -1897,6 +1959,7 @@ end sub
 
 sub playContent(content as object, forceRetry as boolean)
     if content = invalid then return
+    dbg("playContent: start forceRetry=" + forceRetry.ToStr())
 
     url = cleanStr(content.url, "")
     if not isValidFeedUrl(url) then
@@ -1920,6 +1983,7 @@ sub playContent(content as object, forceRetry as boolean)
     'Stop the previous stream before switching. Otherwise a late error or a
     'leftover watchdog from the previous channel can fire after the user has
     'selected another one, showing a dialog and stealing the list focus.
+    dbg("playContent: stopping previous stream (state=" + m.video.state + ")")
     m.playTimeout.control = "stop"
     m.stallTimeout.control = "stop"
     m.stalled = false
@@ -1937,6 +2001,7 @@ sub playContent(content as object, forceRetry as boolean)
     m.video.EnableCookies()
     m.video.SetCertificatesFile("common:/certs/ca-bundle.crt")
 
+    dbg("playContent: assigning content to Video")
     m.video.content = playItem
     m.currentContent = content
     m.currentPlayUrl = url
@@ -1952,6 +2017,7 @@ sub playContent(content as object, forceRetry as boolean)
     applyVideoWindow()
 
     m.video.control = "play"
+    dbg("playContent: play issued, state=" + m.video.state)
     showBuffering(m.currentChannelTitle)
     reassertVideoWindow()
     if m.windowGuard <> invalid then m.windowGuard.control = "start"
