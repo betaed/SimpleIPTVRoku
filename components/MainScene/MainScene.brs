@@ -52,6 +52,7 @@ sub init()
     m.previewFrame = m.top.FindNode("previewFrame")
     m.headerDateTime = m.top.FindNode("headerDateTime")
     m.categoryRow = m.top.FindNode("categoryRow")
+    m.categoryFocusBox = m.top.FindNode("categoryFocusBox")
     m.guideChrome = m.top.FindNode("guideChrome")
     m.bottomHelp = m.top.FindNode("bottomHelp")
     m.fullscreenEpgOverlay = m.top.FindNode("fullscreenEpgOverlay")
@@ -1163,6 +1164,33 @@ sub updateCategoryStyles()
         end if
     end for
     ensureCategoryVisible()
+    updateCategoryFocusBox()
+end sub
+
+'Draws the focus indicator as one rectangle placed from code (same layout math
+'as ensureCategoryVisible), so it does not depend on how the LayoutGroup
+'renders its children.
+sub updateCategoryFocusBox()
+    if m.categoryFocusBox = invalid then return
+    visibleBox = false
+    if m.categoryFocusMode and m.categoryNodes <> invalid then
+        idx = m.focusedCategoryIndex
+        if idx >= 0 and idx < m.categoryNodes.Count() then
+            left = 0
+            for i = 0 to idx - 1
+                left = left + m.categoryNodes[i].catWidth + 36
+            end for
+            scrollX = 0
+            if m.categoryScrollX <> invalid then scrollX = m.categoryScrollX
+            m.categoryFocusBox.translation = [10 + left - scrollX, 10]
+            m.categoryFocusBox.width = m.categoryNodes[idx].catWidth
+            m.categoryFocusBox.height = 44
+            visibleBox = true
+            r = m.categoryNodes[idx].sceneBoundingRect()
+            dbg("category box idx=" + idx.ToStr() + " computedLeft=" + left.ToStr() + " nodeSceneRect x=" + r.x.ToStr() + " w=" + r.width.ToStr())
+        end if
+    end if
+    m.categoryFocusBox.visible = visibleBox
 end sub
 
 'Keeps the focused option on screen when there are more options than fit in
